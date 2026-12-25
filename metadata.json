@@ -1,0 +1,6 @@
+{
+  "name": "JobPulse Studio",
+  "description": "Human-in-the-loop job application review dashboard and AI agent portal built with Ant Design React.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,78 @@
+import type { ThemeConfig } from 'antd';
+import { theme } from 'antd';
+
+export const jobPulseTheme: ThemeConfig = {
+  algorithm: theme.defaultAlgorithm,
+  token: {
+    colorPrimary: '#4F46E5',
+    colorInfo: '#4F46E5',
+    colorSuccess: '#16A34A',
+    colorWarning: '#D97706',
+    colorError: '#DC2626',
+    colorLink: '#4F46E5',
+    colorLinkHover: '#4338CA',
+    colorBgLayout: '#F8FAFC',
+    colorBgContainer: '#FFFFFF',
+    colorBgElevated: '#FFFFFF',
+    colorBorder: '#E2E8F0',
+    colorBorderSecondary: '#EEF2F6',
+    colorText: '#0F172A',
+    colorTextSecondary: '#475569',
+    colorTextTertiary: '#64748B',
+    colorFillSecondary: '#F1F5F9',
+    colorFillTertiary: '#F8FAFC',
+    borderRadius: 8,
+    borderRadiusLG: 12,
+    borderRadiusSM: 6,
+    controlHeight: 40,
+    controlHeightLG: 44,
+    fontSize: 14,
+    fontFamily: "'DM Sans', system-ui, -apple-system, BlinkMacSystemFont, sans-serif",
+    fontFamilyCode: "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace",
+    boxShadow: '0 1px 2px rgba(15, 23, 42, 0.04)',
+    boxShadowSecondary: '0 10px 30px rgba(15, 23, 42, 0.08)',
+  },
+  components: {
+    Layout: {
+      headerBg: '#FFFFFF',
+      headerHeight: 60,
+      headerPadding: '0 24px',
+      bodyBg: '#F8FAFC',
+    },
+    Table: {
+      headerBg: '#F8FAFC',
+      headerColor: '#475569',
+      headerSplitColor: 'transparent',
+      rowHoverBg: '#F8FAFC',
+      borderColor: '#EEF2F6',
+      cellPaddingBlock: 14,
+      cellPaddingInline: 16,
+      cellFontSize: 14,
+    },
+    Tabs: {
+      itemColor: '#64748B',
+      itemSelectedColor: '#4F46E5',
+      itemHoverColor: '#312E81',
+      inkBarColor: '#4F46E5',
+      titleFontSize: 14,
+      horizontalItemPadding: '12px 4px',
+      horizontalMargin: '0 0 20px 0',
+    },
+    Button: {
+      fontWeight: 500,
+      primaryShadow: 'none',
+      defaultShadow: 'none',
+      dangerShadow: 'none',
+    },
+    Drawer: {
+      paddingLG: 20,
+    },
+    Input: {
+      activeShadow: '0 0 0 2px rgba(79, 70, 229, 0.14)',
+      hoverBorderColor: '#94A3B8',
+    },
+    Notification: {
+      width: 390,
+    },
+  },
+};
