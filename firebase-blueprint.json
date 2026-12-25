@@ -1,0 +1,234 @@
+{
+  "entities": {
+    "WorkspaceProfile": {
+      "title": "WorkspaceProfile",
+      "description": "Minimal owner-only workspace record tracking ownership and sample-seed state (no PII stored).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the workspace owner."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Non-sensitive display label for the workspace."
+        },
+        "nextSerialNumber": {
+          "type": "integer",
+          "description": "Monotonic serial number counter for newly created jobs."
+        },
+        "sampleSeeded": {
+          "type": "boolean",
+          "description": "Whether initial demo records have been loaded for this workspace."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["ownerId", "displayName", "nextSerialNumber", "sampleSeeded", "createdAt", "updatedAt"]
+    },
+    "Job": {
+      "title": "Job",
+      "description": "A tailored job listing shared between the User portal and Agent portal under the owner's private workspace.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "serialNumber": {
+          "type": "integer",
+          "description": "Human-readable sequential number for tabular display."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Role title."
+        },
+        "company": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160,
+          "description": "Hiring company name."
+        },
+        "location": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160,
+          "description": "Role location."
+        },
+        "workMode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Remote, hybrid, or on-site mode."
+        },
+        "postedDate": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32,
+          "description": "ISO date string (YYYY-MM-DD) when the listing was posted."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20000,
+          "description": "Full job description text."
+        },
+        "aiModifications": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 10000,
+          "description": "Summary of AI edits proposed for the application."
+        },
+        "humanInputs": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 10000,
+          "description": "Editable feedback notes written by the human reviewer."
+        },
+        "documents": {
+          "type": "array",
+          "description": "Bounded list (max 10) of tailored Overleaf document metadata entries (type, title, url, description)."
+        },
+        "stage": {
+          "type": "string",
+          "enum": ["filtered", "queued"],
+          "description": "Pipeline stage: filtered (awaiting review) or queued (approved)."
+        },
+        "queueStatus": {
+          "type": "string",
+          "enum": ["pending", "working", "done"],
+          "description": "Execution status once approved into the queue."
+        },
+        "createdByAgent": {
+          "type": "boolean",
+          "description": "Whether the role was uploaded by the agent."
+        },
+        "approvedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the user approved the job, or null."
+        },
+        "processedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when queueStatus reached done, or null."
+        },
+        "update": {
+          "type": "object",
+          "description": "Latest email-parsed application status update (status, headline, summary, updatedAt, read)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "serialNumber",
+        "title",
+        "company",
+        "location",
+        "workMode",
+        "postedDate",
+        "description",
+        "aiModifications",
+        "humanInputs",
+        "documents",
+        "stage",
+        "queueStatus",
+        "createdByAgent",
+        "approvedAt",
+        "processedAt",
+        "update",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MasterDocument": {
+      "title": "MasterDocument",
+      "description": "Reusable base Overleaf CV, motivation letter, or supporting document template stored under the owner's workspace.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Template title."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["cv", "motivation_letter", "others"],
+          "description": "Document category."
+        },
+        "overleafUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "description": "Overleaf project link."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 4000,
+          "description": "Usage notes or description of contents."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["ownerId", "title", "category", "overleafUrl", "description", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/WorkspaceProfile" },
+      "description": "Owner-isolated workspace configuration and monotonic serial counter."
+    },
+    "/users/{userId}/jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/Job" },
+      "description": "Owner-isolated collection of filtered and queued jobs synced in real time across Web, Agent, and Android."
+    },
+    "/users/{userId}/masterDocuments/{docId}": {
+      "schema": { "$ref": "#/entities/MasterDocument" },
+      "description": "Owner-isolated master Overleaf CV, motivation letter, and supporting templates."
+    }
+  }
+}

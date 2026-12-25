@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Alert,
   App,
   Button,
   Empty,
@@ -8,14 +9,16 @@ import {
   Popconfirm,
   Radio,
   Select,
+  Spin,
   Table,
   Tabs,
 } from 'antd';
 import type { TableColumnsType } from 'antd';
 import {
   ArrowLeft,
+  ArrowLeftRight,
+  Database,
   ExternalLink,
-  LogOut,
   Pencil,
   Plus,
   Send,
@@ -23,6 +26,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { DOCUMENT_CATEGORY_LABELS, DOCUMENT_CATEGORY_OPTIONS } from '../store/seedData';
+import { LIMITS } from '../firebase/validators';
 import type {
   AgentTab,
   CreateOrUpdateJobInput,
@@ -64,18 +68,26 @@ const EMPTY_CREATE_DOCUMENTS: JobDocumentInput[] = [
 export function AgentPortal() {
   const {
     jobs,
-    logout,
+    dataLoading,
+    cloudError,
+    sampleSeeded,
+    exitPortal,
     createJob,
     updateJob,
     deleteJob,
     updateJobDocuments,
     setQueueStatus,
     pushJobUpdate,
+    loadSampleData,
   } = useAppStore();
   const { message } = App.useApp();
 
   const [activeTab, setActiveTab] = useState<AgentTab>('assigned');
   const [subView, setSubView] = useState<AgentSubView>({ mode: 'list' });
+  const [savingJob, setSavingJob] = useState(false);
+  const [savingDocs, setSavingDocs] = useState(false);
+  const [sendingUpdate, setSendingUpdate] = useState(false);
+  const [seeding, setSeeding] = useState(false);
   const [jobForm] = Form.useForm<CreateOrUpdateJobInput>();
   const [updateForm] = Form.useForm<{
     status: Exclude<UpdateStatus, 'waiting'>;
@@ -84,16 +96,16 @@ export function AgentPortal() {
   }>();
   const [processDocs, setProcessDocs] = useState<JobDocumentInput[]>([]);
 
-  // If the currently edited/processed job is deleted from another tab (e.g., User rejects it), return cleanly
   useEffect(() => {
     if (
+      !dataLoading &&
       (subView.mode === 'edit' || subView.mode === 'process') &&
       !jobs.some((j) => j.id === subView.jobId)
     ) {
       setSubView({ mode: 'list' });
-      message.info('This job was rejected or deleted from the shared list.');
+      message.info('This job was rejected or deleted from Firestore.');
     }
-  }, [jobs, subView, message]);
+  }, [dataLoading, jobs, subView, message]);
 
   const assignedJobs = useMemo(
     () => [...jobs].sort((a, b) => b.serialNumber - a.serialNumber),
@@ -170,7 +182,7 @@ export function AgentPortal() {
     setSubView({ mode: 'process', jobId: job.id });
   };
 
-  const handleSaveJob = (values: CreateOrUpdateJobInput) => {
+  const handleSaveJob = async (values: CreateOrUpdateJobInput) => {
     const cleanDocs = (values.documents || []).filter(
       (d) => d && (d.title?.trim() || d.overleafUrl?.trim()),
     );
@@ -181,30 +193,42 @@ export function AgentPortal() {
 
     const payload: CreateOrUpdateJobInput = {
       ...values,
-      documents: cleanDocs,
+      documents: cleanDocs.slice(0, LIMITS.maxDocumentsPerJob),
     };
 
-    if (subView.mode === 'edit') {
-      updateJob(subView.jobId, payload);
-      message.success('Assigned job updated — synced live to User portal');
-    } else {
-      createJob(payload);
-      message.success('Job saved and added to User Filtered Jobs');
+    setSavingJob(true);
+    try {
+      if (subView.mode === 'edit') {
+        const ok = await updateJob(subView.jobId, payload);
+        if (ok) {
+          message.success('Assigned job updated in Firestore');
+          setSubView({ mode: 'list' });
+          setActiveTab('assigned');
+        }
+      } else {
+        const ok = await createJob(payload);
+        if (ok) {
+          message.success('Job saved to Firestore — live in User Filtered Jobs');
+          setSubView({ mode: 'list' });
+          setActiveTab('assigned');
+        }
+      }
+    } finally {
+      setSavingJob(false);
     }
-    setSubView({ mode: 'list' });
-    setActiveTab('assigned');
   };
 
-  const handleUpdateProcessDoc = (
-    index: number,
-    patch: Partial<JobDocumentInput>,
-  ) => {
+  const handleUpdateProcessDoc = (index: number, patch: Partial<JobDocumentInput>) => {
     setProcessDocs((prev) =>
       prev.map((doc, idx) => (idx === index ? { ...doc, ...patch } : doc)),
     );
   };
 
   const handleAddProcessDoc = () => {
+    if (processDocs.length >= LIMITS.maxDocumentsPerJob) {
+      message.warning(`Maximum ${LIMITS.maxDocumentsPerJob} documents per job.`);
+      return;
+    }
     setProcessDocs((prev) => [
       ...prev,
       {
@@ -220,23 +244,30 @@ export function AgentPortal() {
     setProcessDocs((prev) => prev.filter((_, idx) => idx !== index));
   };
 
-  const handleSaveProcessedDocs = (jobId: string) => {
-    updateJobDocuments(jobId, processDocs);
-    message.success('Documents saved — synced live to User portal');
+  const handleSaveProcessedDocs = async (jobId: string) => {
+    setSavingDocs(true);
+    try {
+      const ok = await updateJobDocuments(jobId, processDocs);
+      if (ok) message.success('Documents saved to Firestore');
+    } finally {
+      setSavingDocs(false);
+    }
   };
 
-  const handleStatusChange = (jobId: string, nextStatus: QueueStatus) => {
-    setQueueStatus(jobId, nextStatus);
-    const label =
-      nextStatus === 'pending'
-        ? 'Pending'
-        : nextStatus === 'working'
-          ? 'Working'
-          : 'Done';
-    message.success(`Status updated to ${label}`);
+  const handleStatusChange = async (jobId: string, nextStatus: QueueStatus) => {
+    const ok = await setQueueStatus(jobId, nextStatus);
+    if (ok) {
+      const label =
+        nextStatus === 'pending'
+          ? 'Pending'
+          : nextStatus === 'working'
+            ? 'Working'
+            : 'Done';
+      message.success(`Status updated to ${label}`);
+    }
   };
 
-  const handlePushUpdate = (
+  const handlePushUpdate = async (
     jobId: string,
     values: {
       status: Exclude<UpdateStatus, 'waiting'>;
@@ -244,10 +275,27 @@ export function AgentPortal() {
       summary: string;
     },
   ) => {
-    pushJobUpdate(jobId, values);
-    message.success('Update pushed to User Updates tab');
-    updateForm.resetFields();
-    updateForm.setFieldsValue({ status: 'update', headline: '', summary: '' });
+    setSendingUpdate(true);
+    try {
+      const ok = await pushJobUpdate(jobId, values);
+      if (ok) {
+        message.success('Update pushed to User Updates tab via Firestore');
+        updateForm.resetFields();
+        updateForm.setFieldsValue({ status: 'update', headline: '', summary: '' });
+      }
+    } finally {
+      setSendingUpdate(false);
+    }
+  };
+
+  const handleLoadSamples = async () => {
+    setSeeding(true);
+    try {
+      const ok = await loadSampleData();
+      if (ok) message.success('Sample jobs and templates saved to Firestore');
+    } finally {
+      setSeeding(false);
+    }
   };
 
   const processingJob =
@@ -305,12 +353,12 @@ export function AgentPortal() {
           />
           <Popconfirm
             title="Delete this job?"
-            description="It will be removed from both Agent and User portals."
+            description="It will be removed from Firestore for both Agent and User portals."
             okText="Delete"
             okButtonProps={{ danger: true }}
-            onConfirm={() => {
-              deleteJob(record.id);
-              message.success('Job deleted for both portals');
+            onConfirm={async () => {
+              const ok = await deleteJob(record.id);
+              if (ok) message.success('Job deleted from Firestore');
             }}
           >
             <Button
@@ -393,7 +441,8 @@ export function AgentPortal() {
         <div className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <p className="text-sm text-slate-500 m-0">
-              Changes made here sync in real time with the user&apos;s Filtered Jobs tab.
+              Changes made here sync live via Cloud Firestore to the user&apos;s web &amp; Android
+              Filtered Jobs tab.
             </p>
             <Button
               type="primary"
@@ -408,12 +457,23 @@ export function AgentPortal() {
           {assignedJobs.length === 0 ? (
             <div className="bg-white border border-slate-200 rounded-xl py-16 px-6">
               <Empty
-                description="No jobs created yet. Add your first tailored job listing."
+                description="No jobs in Cloud Firestore yet. Add your first tailored job listing or load sample records."
                 image={Empty.PRESENTED_IMAGE_SIMPLE}
               >
-                <Button type="primary" onClick={openCreateView}>
-                  Add New Job
-                </Button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <Button type="primary" onClick={openCreateView}>
+                    Add New Job
+                  </Button>
+                  {!sampleSeeded && (
+                    <Button
+                      loading={seeding}
+                      icon={<Database className="h-4 w-4" aria-hidden="true" />}
+                      onClick={() => void handleLoadSamples()}
+                    >
+                      Load Sample Data
+                    </Button>
+                  )}
+                </div>
               </Empty>
             </div>
           ) : (
@@ -447,8 +507,8 @@ export function AgentPortal() {
       children: (
         <div className="space-y-4">
           <p className="text-sm text-slate-500 m-0">
-            Approved roles from the User portal arrive here for human input review, document
-            refinement, and application execution.
+            Approved roles from the User portal arrive here in real time for human input review,
+            document refinement, and application execution.
           </p>
 
           {pendingActionJobs.length === 0 ? (
@@ -483,16 +543,26 @@ export function AgentPortal() {
 
         <Button
           type="text"
-          icon={<LogOut className="h-4 w-4 text-slate-500" aria-hidden="true" />}
-          onClick={logout}
+          icon={<ArrowLeftRight className="h-4 w-4 text-slate-500" aria-hidden="true" />}
+          onClick={exitPortal}
           className="h-9 px-3 text-slate-600 hover:!text-slate-900 whitespace-nowrap shrink-0"
         >
-          Sign Out
+          Switch Portal
         </Button>
       </header>
 
       <main className="flex-1">
-        {subView.mode === 'create' || subView.mode === 'edit' ? (
+        {cloudError && (
+          <div className="max-w-[1040px] mx-auto px-4 sm:px-6 pt-4">
+            <Alert type="error" showIcon title={cloudError} />
+          </div>
+        )}
+
+        {dataLoading ? (
+          <div className="py-24 flex items-center justify-center">
+            <Spin size="large" description="Syncing with Cloud Firestore..." />
+          </div>
+        ) : subView.mode === 'create' || subView.mode === 'edit' ? (
           <div className="min-h-[calc(100vh-60px)] bg-white flex flex-col">
             <div className="sticky top-[60px] z-20 bg-white/95 backdrop-blur border-b border-slate-200 px-4 sm:px-6 lg:px-10 h-14 flex items-center justify-between gap-4">
               <button
@@ -514,42 +584,52 @@ export function AgentPortal() {
               </h1>
               <p className="text-sm text-slate-500 mb-8 mt-0">
                 Fill in the job details, your AI edits, and tailored Overleaf document entries.
-                Saving updates both Agent and User portals immediately.
+                Saving writes directly to Cloud Firestore.
               </p>
 
               <Form
                 form={jobForm}
                 layout="vertical"
-                onFinish={handleSaveJob}
+                onFinish={(vals) => void handleSaveJob(vals)}
                 requiredMark={false}
                 className="space-y-1"
               >
                 <Form.Item
                   label={<span className="text-sm font-semibold text-slate-800">Job Title</span>}
                   name="title"
-                  rules={[{ required: true, message: 'Enter the job title' }]}
+                  rules={[
+                    { required: true, message: 'Enter the job title' },
+                    { max: LIMITS.maxTitle, message: `Max ${LIMITS.maxTitle} characters` },
+                  ]}
                 >
-                  <Input size="large" placeholder="e.g. Staff Frontend Engineer — Design Systems" />
+                  <Input
+                    size="large"
+                    maxLength={LIMITS.maxTitle}
+                    placeholder="e.g. Staff Frontend Engineer — Design Systems"
+                  />
                 </Form.Item>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <Form.Item
                     label={<span className="text-sm font-medium text-slate-700">Company</span>}
                     name="company"
+                    rules={[{ max: LIMITS.maxCompany }]}
                   >
-                    <Input placeholder="e.g. Northbeam Labs" />
+                    <Input maxLength={LIMITS.maxCompany} placeholder="e.g. Northbeam Labs" />
                   </Form.Item>
                   <Form.Item
                     label={<span className="text-sm font-medium text-slate-700">Location</span>}
                     name="location"
+                    rules={[{ max: LIMITS.maxLocation }]}
                   >
-                    <Input placeholder="e.g. Berlin, Germany" />
+                    <Input maxLength={LIMITS.maxLocation} placeholder="e.g. Berlin, Germany" />
                   </Form.Item>
                   <Form.Item
                     label={<span className="text-sm font-medium text-slate-700">Work Mode</span>}
                     name="workMode"
+                    rules={[{ max: LIMITS.maxWorkMode }]}
                   >
-                    <Input placeholder="e.g. Hybrid / Remote" />
+                    <Input maxLength={LIMITS.maxWorkMode} placeholder="e.g. Hybrid / Remote" />
                   </Form.Item>
                 </div>
 
@@ -558,10 +638,14 @@ export function AgentPortal() {
                     <span className="text-sm font-semibold text-slate-800">Job Description</span>
                   }
                   name="description"
-                  rules={[{ required: true, message: 'Enter the job description' }]}
+                  rules={[
+                    { required: true, message: 'Enter the job description' },
+                    { max: LIMITS.maxDescription },
+                  ]}
                 >
                   <TextArea
                     rows={6}
+                    maxLength={LIMITS.maxDescription}
                     placeholder="Paste or summarize the role description, responsibilities, and qualifications..."
                   />
                 </Form.Item>
@@ -571,26 +655,25 @@ export function AgentPortal() {
                   name="aiModifications"
                   rules={[
                     { required: true, message: 'Document the AI edits prepared for this job' },
+                    { max: LIMITS.maxAiModifications },
                   ]}
                 >
                   <TextArea
                     rows={5}
+                    maxLength={LIMITS.maxAiModifications}
                     placeholder="List the overall strategy and tailoring edits prepared for this role..."
                   />
                 </Form.Item>
 
-                {/* Structured Document Entries matching My Documents fields */}
                 <section className="pt-6 mt-4 border-t border-slate-200 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h2 className="font-display text-base font-semibold text-slate-900 m-0">
-                        Documents
-                      </h2>
-                      <p className="text-sm text-slate-500 mt-0.5 mb-0">
-                        Attach each tailored Overleaf document with its type, title, URL, and exact
-                        changes made (skills tailored, retired, or reordered).
-                      </p>
-                    </div>
+                  <div>
+                    <h2 className="font-display text-base font-semibold text-slate-900 m-0">
+                      Documents
+                    </h2>
+                    <p className="text-sm text-slate-500 mt-0.5 mb-0">
+                      Attach up to {LIMITS.maxDocumentsPerJob} tailored Overleaf documents with type,
+                      title, URL, and exact changes made (skills tailored, retired, or reordered).
+                    </p>
                   </div>
 
                   <Form.List name="documents">
@@ -633,10 +716,16 @@ export function AgentPortal() {
                                 {...restField}
                                 name={[name, 'title']}
                                 label="Template Title"
-                                rules={[{ required: true, message: 'Enter a document title' }]}
+                                rules={[
+                                  { required: true, message: 'Enter a document title' },
+                                  { max: LIMITS.maxTitle },
+                                ]}
                                 className="sm:col-span-2"
                               >
-                                <Input placeholder="e.g. Tailored CV — Frontend Systems" />
+                                <Input
+                                  maxLength={LIMITS.maxTitle}
+                                  placeholder="e.g. Tailored CV — Frontend Systems"
+                                />
                               </Form.Item>
                             </div>
 
@@ -644,41 +733,51 @@ export function AgentPortal() {
                               {...restField}
                               name={[name, 'overleafUrl']}
                               label="Overleaf URL"
-                              rules={[{ required: true, message: 'Paste the Overleaf URL' }]}
+                              rules={[
+                                { required: true, message: 'Paste the Overleaf URL' },
+                                { max: LIMITS.maxUrl },
+                              ]}
                             >
-                              <Input placeholder="https://www.overleaf.com/project/..." />
+                              <Input
+                                maxLength={LIMITS.maxUrl}
+                                placeholder="https://www.overleaf.com/project/..."
+                              />
                             </Form.Item>
 
                             <Form.Item
                               {...restField}
                               name={[name, 'description']}
                               label="Description / Changes Made"
+                              rules={[{ max: LIMITS.maxDocDescription }]}
                               className="mb-0"
                             >
                               <TextArea
                                 rows={3}
+                                maxLength={LIMITS.maxDocDescription}
                                 placeholder="Describe the exact changes made to this document (e.g. skills added, skills retired, sections reordered)..."
                               />
                             </Form.Item>
                           </div>
                         ))}
 
-                        <Button
-                          type="dashed"
-                          block
-                          icon={<Plus className="h-4 w-4" aria-hidden="true" />}
-                          onClick={() =>
-                            add({
-                              category: 'others',
-                              title: '',
-                              overleafUrl: '',
-                              description: '',
-                            })
-                          }
-                          className="h-10"
-                        >
-                          Add Document
-                        </Button>
+                        {fields.length < LIMITS.maxDocumentsPerJob && (
+                          <Button
+                            type="dashed"
+                            block
+                            icon={<Plus className="h-4 w-4" aria-hidden="true" />}
+                            onClick={() =>
+                              add({
+                                category: 'others',
+                                title: '',
+                                overleafUrl: '',
+                                description: '',
+                              })
+                            }
+                            className="h-10"
+                          >
+                            Add Document
+                          </Button>
+                        )}
                       </div>
                     )}
                   </Form.List>
@@ -688,7 +787,13 @@ export function AgentPortal() {
                   <Button size="large" onClick={() => setSubView({ mode: 'list' })}>
                     Cancel
                   </Button>
-                  <Button type="primary" htmlType="submit" size="large" className="px-8">
+                  <Button
+                    type="primary"
+                    htmlType="submit"
+                    size="large"
+                    loading={savingJob}
+                    className="px-8"
+                  >
                     Save Job
                   </Button>
                 </div>
@@ -742,7 +847,7 @@ export function AgentPortal() {
                 </p>
                 <Radio.Group
                   value={processingJob.queueStatus}
-                  onChange={(e) => handleStatusChange(processingJob.id, e.target.value)}
+                  onChange={(e) => void handleStatusChange(processingJob.id, e.target.value)}
                   optionType="button"
                   buttonStyle="solid"
                   size="large"
@@ -754,7 +859,6 @@ export function AgentPortal() {
                 />
               </section>
 
-              {/* Structured Document Editor in Pending Actions */}
               <section className="space-y-4 pt-6 border-t border-slate-200">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -769,6 +873,7 @@ export function AgentPortal() {
                     size="small"
                     icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
                     onClick={handleAddProcessDoc}
+                    disabled={processDocs.length >= LIMITS.maxDocumentsPerJob}
                     className="h-9 px-3"
                   >
                     Add Document
@@ -834,6 +939,7 @@ export function AgentPortal() {
                             </label>
                             <Input
                               value={doc.title}
+                              maxLength={LIMITS.maxTitle}
                               onChange={(e) =>
                                 handleUpdateProcessDoc(index, { title: e.target.value })
                               }
@@ -848,6 +954,7 @@ export function AgentPortal() {
                           </label>
                           <Input
                             value={doc.overleafUrl}
+                            maxLength={LIMITS.maxUrl}
                             onChange={(e) =>
                               handleUpdateProcessDoc(index, { overleafUrl: e.target.value })
                             }
@@ -861,6 +968,7 @@ export function AgentPortal() {
                           </label>
                           <TextArea
                             rows={2}
+                            maxLength={LIMITS.maxDocDescription}
                             value={doc.description}
                             onChange={(e) =>
                               handleUpdateProcessDoc(index, { description: e.target.value })
@@ -873,7 +981,11 @@ export function AgentPortal() {
                   </div>
                 )}
 
-                <Button type="primary" onClick={() => handleSaveProcessedDocs(processingJob.id)}>
+                <Button
+                  type="primary"
+                  loading={savingDocs}
+                  onClick={() => void handleSaveProcessedDocs(processingJob.id)}
+                >
                   Save Documents
                 </Button>
               </section>
@@ -904,7 +1016,7 @@ export function AgentPortal() {
                       Send Status Update to User
                     </h2>
                     <p className="text-sm text-slate-500 mt-0.5 mb-0">
-                      Posts to the User&apos;s Updates tab with the current date and time.
+                      Posts to the User&apos;s Updates tab with server date and time.
                     </p>
                   </div>
                   <UpdateStatusText status={processingJob.update.status} />
@@ -913,15 +1025,11 @@ export function AgentPortal() {
                 <Form
                   form={updateForm}
                   layout="vertical"
-                  onFinish={(vals) => handlePushUpdate(processingJob.id, vals)}
+                  onFinish={(vals) => void handlePushUpdate(processingJob.id, vals)}
                   requiredMark={false}
                 >
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <Form.Item
-                      label="Update Status"
-                      name="status"
-                      rules={[{ required: true }]}
-                    >
+                    <Form.Item label="Update Status" name="status" rules={[{ required: true }]}>
                       <Select
                         options={[
                           { value: 'update', label: 'New Update' },
@@ -933,25 +1041,36 @@ export function AgentPortal() {
                     <Form.Item
                       label="Headline"
                       name="headline"
-                      rules={[{ required: true, message: 'Enter a short headline' }]}
+                      rules={[
+                        { required: true, message: 'Enter a short headline' },
+                        { max: LIMITS.maxUpdateHeadline },
+                      ]}
                       className="sm:col-span-2"
                     >
-                      <Input placeholder="e.g. Interview invitation received" />
+                      <Input
+                        maxLength={LIMITS.maxUpdateHeadline}
+                        placeholder="e.g. Interview invitation received"
+                      />
                     </Form.Item>
                   </div>
                   <Form.Item
                     label="Email Summary"
                     name="summary"
-                    rules={[{ required: true, message: 'Enter the parsed message summary' }]}
+                    rules={[
+                      { required: true, message: 'Enter the parsed message summary' },
+                      { max: LIMITS.maxUpdateSummary },
+                    ]}
                   >
                     <TextArea
                       rows={3}
+                      maxLength={LIMITS.maxUpdateSummary}
                       placeholder="Summarize the email received from the company..."
                     />
                   </Form.Item>
                   <Button
                     type="primary"
                     htmlType="submit"
+                    loading={sendingUpdate}
                     icon={<Send className="h-4 w-4" aria-hidden="true" />}
                     className="h-10 px-5"
                   >
