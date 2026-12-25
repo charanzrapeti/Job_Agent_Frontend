@@ -1,0 +1,302 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ===== Global Hardened Primitives =====
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidUrl(url) {
+      return url is string && url.size() >= 1 && url.size() <= 2048 && url.matches('^https?://.+');
+    }
+
+    // ===== Validation Blueprints (mirror firebase-blueprint.json verbatim) =====
+    function isValidWorkspace(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'displayName',
+          'nextSerialNumber',
+          'sampleSeeded',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'displayName',
+          'nextSerialNumber',
+          'sampleSeeded',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId) &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        data.nextSerialNumber is int && data.nextSerialNumber >= 1 && data.nextSerialNumber <= 1000000 &&
+        data.sampleSeeded is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidJobDocument(doc) {
+      return doc is map &&
+        doc.keys().hasAll(['id', 'category', 'title', 'overleafUrl', 'description']) &&
+        doc.keys().hasOnly(['id', 'category', 'title', 'overleafUrl', 'description']) &&
+        doc.id is string && doc.id.size() >= 1 && doc.id.size() <= 128 &&
+        doc.category in ['cv', 'motivation_letter', 'others'] &&
+        doc.title is string && doc.title.size() >= 1 && doc.title.size() <= 200 &&
+        (doc.overleafUrl == '' || isValidUrl(doc.overleafUrl)) &&
+        doc.description is string && doc.description.size() <= 4000;
+    }
+
+    function isValidJobUpdate(upd) {
+      return upd is map &&
+        upd.keys().hasAll(['status', 'headline', 'summary', 'updatedAt', 'read']) &&
+        upd.keys().hasOnly(['status', 'headline', 'summary', 'updatedAt', 'read']) &&
+        upd.status in ['waiting', 'update', 'interview', 'rejected'] &&
+        upd.headline is string && upd.headline.size() <= 240 &&
+        upd.summary is string && upd.summary.size() <= 2000 &&
+        (upd.updatedAt == null || upd.updatedAt is timestamp) &&
+        upd.read is bool;
+    }
+
+    function isValidJob(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'serialNumber',
+          'title',
+          'company',
+          'location',
+          'workMode',
+          'postedDate',
+          'description',
+          'aiModifications',
+          'humanInputs',
+          'documents',
+          'stage',
+          'queueStatus',
+          'createdByAgent',
+          'approvedAt',
+          'processedAt',
+          'update',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'serialNumber',
+          'title',
+          'company',
+          'location',
+          'workMode',
+          'postedDate',
+          'description',
+          'aiModifications',
+          'humanInputs',
+          'documents',
+          'stage',
+          'queueStatus',
+          'createdByAgent',
+          'approvedAt',
+          'processedAt',
+          'update',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId) &&
+        data.serialNumber is int && data.serialNumber >= 1 && data.serialNumber <= 1000000 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.company is string && data.company.size() <= 160 &&
+        data.location is string && data.location.size() <= 160 &&
+        data.workMode is string && data.workMode.size() <= 80 &&
+        data.postedDate is string && data.postedDate.size() <= 32 &&
+        data.description is string && data.description.size() <= 20000 &&
+        data.aiModifications is string && data.aiModifications.size() <= 10000 &&
+        data.humanInputs is string && data.humanInputs.size() <= 10000 &&
+        data.documents is list && data.documents.size() <= 10 &&
+        (data.documents.size() == 0 || isValidJobDocument(data.documents[0])) &&
+        data.stage in ['filtered', 'queued'] &&
+        data.queueStatus in ['pending', 'working', 'done'] &&
+        data.createdByAgent is bool &&
+        (data.approvedAt == null || data.approvedAt is timestamp) &&
+        (data.processedAt == null || data.processedAt is timestamp) &&
+        isValidJobUpdate(data.update) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMasterDocument(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'title',
+          'category',
+          'overleafUrl',
+          'description',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'title',
+          'category',
+          'overleafUrl',
+          'description',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.category in ['cv', 'motivation_letter', 'others'] &&
+        isValidUrl(data.overleafUrl) &&
+        data.description is string && data.description.size() <= 4000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // ===== /users/{userId} Workspace Profile =====
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidWorkspace(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidWorkspace(incoming(), userId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['nextSerialNumber', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['sampleSeeded', 'nextSerialNumber', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+        );
+
+      allow delete: if false;
+
+      // ===== /users/{userId}/jobs/{jobId} =====
+      match /jobs/{jobId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(jobId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(jobId) &&
+          isValidJob(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(jobId) &&
+          isValidJob(incoming(), userId) &&
+          existing().ownerId == request.auth.uid &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().createdByAgent == existing().createdByAgent &&
+          incoming().updatedAt == request.time &&
+          (
+            // Action: Edit full job details & documents (Agent)
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'company', 'location', 'workMode', 'description', 'aiModifications', 'documents', 'updatedAt'
+            ]) ||
+            // Action: Edit human inputs (User)
+            incoming().diff(existing()).affectedKeys().hasOnly(['humanInputs', 'updatedAt']) ||
+            // Action: Approve job from filtered -> queued (User)
+            (
+              existing().stage == 'filtered' &&
+              incoming().stage == 'queued' &&
+              incoming().queueStatus == 'pending' &&
+              incoming().approvedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'humanInputs', 'stage', 'queueStatus', 'approvedAt', 'updatedAt'
+              ])
+            ) ||
+            // Action: Update queue status (Agent)
+            (
+              existing().stage == 'queued' &&
+              incoming().stage == 'queued' &&
+              (incoming().queueStatus != 'done' || incoming().processedAt == request.time) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['queueStatus', 'processedAt', 'updatedAt'])
+            ) ||
+            // Action: Update job documents during processing (Agent)
+            incoming().diff(existing()).affectedKeys().hasOnly(['documents', 'updatedAt']) ||
+            // Action: Push email/status update or mark update read (Agent / User)
+            (
+              (
+                incoming().update.updatedAt == null ||
+                incoming().update.updatedAt == existing().update.updatedAt ||
+                incoming().update.updatedAt == request.time
+              ) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['update', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(jobId) &&
+          existing().ownerId == request.auth.uid;
+      }
+
+      // ===== /users/{userId}/masterDocuments/{docId} =====
+      match /masterDocuments/{docId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(docId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          isValidMasterDocument(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          isValidMasterDocument(incoming(), userId) &&
+          existing().ownerId == request.auth.uid &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'category', 'overleafUrl', 'description', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}

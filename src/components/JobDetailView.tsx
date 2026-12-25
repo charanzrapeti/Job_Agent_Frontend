@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { App, Button, Input, Popconfirm } from 'antd';
 import { ArrowLeft, Check, Copy, ExternalLink } from 'lucide-react';
 import { DOCUMENT_CATEGORY_LABELS } from '../store/seedData';
+import { LIMITS } from '../firebase/validators';
 import type { JobRecord } from '../types';
 import { getDocumentIcon } from './MyDocumentsView';
 import {
@@ -17,9 +18,9 @@ const { TextArea } = Input;
 interface JobDetailViewProps {
   job: JobRecord;
   onBack: () => void;
-  onSaveHumanInputs: (id: string, value: string) => void;
-  onApprove: (id: string, humanInputs: string) => void;
-  onReject: (id: string) => void;
+  onSaveHumanInputs: (id: string, value: string) => Promise<boolean>;
+  onApprove: (id: string, humanInputs: string) => Promise<void>;
+  onReject: (id: string) => Promise<void>;
 }
 
 export function JobDetailView({
@@ -31,23 +32,67 @@ export function JobDetailView({
 }: JobDetailViewProps) {
   const { message } = App.useApp();
   const [draftInputs, setDraftInputs] = useState(job.humanInputs);
-  const [justSaved, setJustSaved] = useState(false);
+  const [saveState, setSaveState] = useState<'idle' | 'dirty' | 'saving' | 'saved'>('idle');
+  const [approving, setApproving] = useState(false);
+  const [rejecting, setRejecting] = useState(false);
+  const lastSavedRef = useRef(job.humanInputs);
+  const debounceTimerRef = useRef<number | null>(null);
 
+  // Sync remote changes only when user isn't actively editing unsaved text
+  useEffect(() => {
+    if (draftInputs === lastSavedRef.current) {
+      setDraftInputs(job.humanInputs);
+      lastSavedRef.current = job.humanInputs;
+    }
+  }, [job.id, job.humanInputs, draftInputs]);
+
+  // Reset editor when navigating to a different job
   useEffect(() => {
     setDraftInputs(job.humanInputs);
-  }, [job.id, job.humanInputs]);
+    lastSavedRef.current = job.humanInputs;
+    setSaveState('idle');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [job.id]);
 
-  const handleInputsChange = (value: string) => {
-    setDraftInputs(value);
-    onSaveHumanInputs(job.id, value);
-    setJustSaved(true);
+  const flushSave = async (value: string) => {
+    if (debounceTimerRef.current) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    const trimmed = value.trim().slice(0, LIMITS.maxHumanInputs);
+    if (trimmed === lastSavedRef.current) {
+      setSaveState('idle');
+      return;
+    }
+    setSaveState('saving');
+    const ok = await onSaveHumanInputs(job.id, trimmed);
+    if (ok) {
+      lastSavedRef.current = trimmed;
+      setSaveState('saved');
+    } else {
+      setSaveState('dirty');
+    }
   };
 
   useEffect(() => {
-    if (!justSaved) return;
-    const timer = window.setTimeout(() => setJustSaved(false), 1800);
-    return () => window.clearTimeout(timer);
-  }, [justSaved, draftInputs]);
+    return () => {
+      if (debounceTimerRef.current) {
+        window.clearTimeout(debounceTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleInputsChange = (value: string) => {
+    setDraftInputs(value);
+    setSaveState('dirty');
+    if (debounceTimerRef.current) {
+      window.clearTimeout(debounceTimerRef.current);
+    }
+    // Debounce writes (>= 1.2s) to protect daily Firestore write quota
+    debounceTimerRef.current = window.setTimeout(() => {
+      void flushSave(value);
+    }, 1200);
+  };
 
   const handleCopyLink = async (url: string, label: string) => {
     if (!url) {
@@ -62,15 +107,39 @@ export function JobDetailView({
     }
   };
 
+  const handleApproveClick = async () => {
+    if (debounceTimerRef.current) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    setApproving(true);
+    try {
+      await onApprove(job.id, draftInputs);
+    } finally {
+      setApproving(false);
+    }
+  };
+
+  const handleRejectClick = async () => {
+    setRejecting(true);
+    try {
+      await onReject(job.id);
+    } finally {
+      setRejecting(false);
+    }
+  };
+
   const isFiltered = job.stage === 'filtered';
 
   return (
     <div className="min-h-[calc(100vh-60px)] bg-white flex flex-col">
-      {/* Top sticky utility bar inside full-screen detail view */}
       <div className="sticky top-[60px] z-20 bg-white/95 backdrop-blur border-b border-slate-200 px-4 sm:px-6 lg:px-10 h-14 flex items-center justify-between gap-4">
         <button
           type="button"
-          onClick={onBack}
+          onClick={() => {
+            void flushSave(draftInputs);
+            onBack();
+          }}
           className="inline-flex items-center gap-2 text-sm font-medium text-slate-600 hover:text-slate-900 transition-colors cursor-pointer whitespace-nowrap shrink-0 py-2"
         >
           <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -85,9 +154,7 @@ export function JobDetailView({
         </div>
       </div>
 
-      {/* Centered comfortable reading column */}
       <article className="flex-1 w-full max-w-[820px] mx-auto px-4 sm:px-6 lg:px-10 py-8 sm:py-10 space-y-9">
-        {/* 1. Job Title */}
         <section className="space-y-2.5 pb-6 border-b border-slate-200">
           <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 m-0 leading-tight">
             {job.title}
@@ -103,7 +170,6 @@ export function JobDetailView({
           </div>
         </section>
 
-        {/* Queued / Update summary context if already approved */}
         {!isFiltered && (
           <section className="bg-[#F8FAFC] border border-slate-200 rounded-lg p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -132,7 +198,6 @@ export function JobDetailView({
           </section>
         )}
 
-        {/* 2. Job Description */}
         <section className="space-y-3">
           <h2 className="font-display text-base font-semibold text-slate-900 m-0">
             Job Description
@@ -142,7 +207,6 @@ export function JobDetailView({
           </div>
         </section>
 
-        {/* 3. AI Modifications */}
         <section className="space-y-3 pt-7 border-t border-slate-200">
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-base font-semibold text-slate-900 m-0">
@@ -155,25 +219,39 @@ export function JobDetailView({
           </div>
         </section>
 
-        {/* 4. Human Inputs */}
         <section className="space-y-3 pt-7 border-t border-slate-200">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <label
               htmlFor="human-inputs-textarea"
               className="font-display text-base font-semibold text-slate-900"
             >
               Human Inputs
             </label>
-            <span className="text-xs text-slate-500 inline-flex items-center gap-1">
-              {justSaved ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                  <span className="text-emerald-700">Synced</span>
-                </>
-              ) : (
-                <span>Auto-synced live</span>
+            <div className="flex items-center gap-3">
+              <span className="text-xs text-slate-500 inline-flex items-center gap-1">
+                {saveState === 'saving' ? (
+                  <span>Saving to Firestore...</span>
+                ) : saveState === 'saved' ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                    <span className="text-emerald-700">Synced</span>
+                  </>
+                ) : saveState === 'dirty' ? (
+                  <span>Unsaved changes</span>
+                ) : (
+                  <span>Saved in Firestore</span>
+                )}
+              </span>
+              {saveState === 'dirty' && (
+                <Button
+                  size="small"
+                  onClick={() => void flushSave(draftInputs)}
+                  className="h-7 px-2.5 text-xs"
+                >
+                  Save now
+                </Button>
               )}
-            </span>
+            </div>
           </div>
           <p className="text-sm text-slate-500 m-0">
             Add instructions on how the CV or motivation letter should be adjusted before the agent
@@ -182,14 +260,15 @@ export function JobDetailView({
           <TextArea
             id="human-inputs-textarea"
             value={draftInputs}
+            maxLength={LIMITS.maxHumanInputs}
             onChange={(e) => handleInputsChange(e.target.value)}
+            onBlur={() => void flushSave(draftInputs)}
             placeholder="Write your feedback, tone adjustments, or details you want emphasized..."
             rows={5}
             style={{ fontSize: 15, lineHeight: 1.6 }}
           />
         </section>
 
-        {/* 5. Attached Documents (Structured list matching My Documents fields) */}
         <section className="space-y-4 pt-7 border-t border-slate-200">
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-base font-semibold text-slate-900 m-0">
@@ -245,7 +324,7 @@ export function JobDetailView({
                       <Button
                         size="small"
                         icon={<Copy className="h-3.5 w-3.5" aria-hidden="true" />}
-                        onClick={() => handleCopyLink(doc.overleafUrl, doc.title)}
+                        onClick={() => void handleCopyLink(doc.overleafUrl, doc.title)}
                         disabled={!doc.overleafUrl}
                         className="h-9 px-3"
                       >
@@ -270,30 +349,30 @@ export function JobDetailView({
           )}
         </section>
 
-        {/* 6. Bottom Actions — Reject & Approve */}
         <section className="pt-7 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           {isFiltered ? (
             <>
               <p className="text-sm text-slate-600 m-0">
                 Approve sends this role to your <strong>Queue</strong> and the agent&apos;s{' '}
-                <strong>Pending Actions</strong>. Reject removes it for both portals.
+                <strong>Pending Actions</strong>. Reject deletes it for both portals.
               </p>
               <div className="flex items-center gap-3 shrink-0">
                 <Popconfirm
                   title="Reject and delete this job?"
                   description="This removes the job from Filtered Jobs and from the Agent portal."
                   okText="Reject & Delete"
-                  okButtonProps={{ danger: true }}
-                  onConfirm={() => onReject(job.id)}
+                  okButtonProps={{ danger: true, loading: rejecting }}
+                  onConfirm={() => void handleRejectClick()}
                 >
-                  <Button danger size="large" className="h-11 px-6 whitespace-nowrap">
+                  <Button danger size="large" loading={rejecting} className="h-11 px-6 whitespace-nowrap">
                     Reject
                   </Button>
                 </Popconfirm>
                 <Button
                   type="primary"
                   size="large"
-                  onClick={() => onApprove(job.id, draftInputs)}
+                  loading={approving}
+                  onClick={() => void handleApproveClick()}
                   className="h-11 px-8 whitespace-nowrap"
                 >
                   Approve
@@ -303,10 +382,17 @@ export function JobDetailView({
           ) : (
             <>
               <p className="text-sm text-slate-600 m-0">
-                This job is already in the Queue. Changes to your Human Inputs sync to the agent
-                automatically.
+                This job is already in the Queue. Changes to your Human Inputs sync to the agent in
+                real time.
               </p>
-              <Button size="large" onClick={onBack} className="h-11 px-6 whitespace-nowrap shrink-0">
+              <Button
+                size="large"
+                onClick={() => {
+                  void flushSave(draftInputs);
+                  onBack();
+                }}
+                className="h-11 px-6 whitespace-nowrap shrink-0"
+              >
                 Return to Jobs
               </Button>
             </>

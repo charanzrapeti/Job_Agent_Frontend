@@ -1,158 +1,67 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type { ReactNode } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import type { User } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { auth, db, googleProvider } from '../firebase/config';
+import {
+  getQuotaUpgradeUrl,
+  handleFirestoreError,
+  isQuotaExceededError,
+  OperationType,
+} from '../firebase/errors';
+import {
+  LIMITS,
+  normalizeCategory,
+  normalizeSafeUrl,
+  sanitizeJobDocuments,
+  sanitizeJobPayload,
+  truncate,
+} from '../firebase/validators';
 import {
   INITIAL_JOBS,
   INITIAL_MASTER_DOCUMENTS,
-  LEGACY_STORAGE_KEY,
   SESSION_ROLE_KEY,
   SIMULATED_UPDATE_POOL,
-  STORAGE_KEY,
-  SYNC_CHANNEL_NAME,
 } from './seedData';
 import type {
   CreateOrUpdateJobInput,
-  DocumentCategory,
-  JobDocument,
   JobDocumentInput,
   JobRecord,
   MasterDocument,
   PushUpdateInput,
   QueueStatus,
-  SharedDataSnapshot,
   UserRole,
 } from '../types';
-
-const CURRENT_VERSION = 2;
-
-function normalizeUrl(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  return `https://${trimmed}`;
-}
-
-function normalizeCategory(raw: string | undefined): DocumentCategory {
-  if (raw === 'cv' || raw === 'motivation_letter' || raw === 'others') return raw;
-  return 'others';
-}
-
-function buildDocuments(inputs: JobDocumentInput[]): JobDocument[] {
-  return inputs
-    .filter((d) => d && (d.title?.trim() || d.overleafUrl?.trim()))
-    .map((doc, idx) => ({
-      id: doc.id?.trim() || `jdoc-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-      category: normalizeCategory(doc.category),
-      title:
-        doc.title?.trim() ||
-        (doc.category === 'cv'
-          ? 'Tailored CV'
-          : doc.category === 'motivation_letter'
-            ? 'Motivation Letter'
-            : 'Supporting Document'),
-      overleafUrl: normalizeUrl(doc.overleafUrl || ''),
-      description: (doc.description || '').trim(),
-    }));
-}
-
-// Migrates any v1 job entries that only had overleafCvUrl / overleafCoverLetterUrl
-function migrateJob(raw: Record<string, unknown>): JobRecord {
-  const existingDocs = Array.isArray(raw.documents)
-    ? (raw.documents as JobDocumentInput[])
-    : [];
-
-  let documents: JobDocument[] = buildDocuments(existingDocs);
-
-  if (documents.length === 0) {
-    const legacyCv = typeof raw.overleafCvUrl === 'string' ? raw.overleafCvUrl : '';
-    const legacyLetter =
-      typeof raw.overleafCoverLetterUrl === 'string' ? raw.overleafCoverLetterUrl : '';
-    const migratedInputs: JobDocumentInput[] = [];
-    if (legacyCv) {
-      migratedInputs.push({
-        id: `${String(raw.id || 'job')}-cv`,
-        category: 'cv',
-        title: `Tailored CV — ${String(raw.company || raw.title || 'Application')}`,
-        overleafUrl: legacyCv,
-        description: '',
-      });
-    }
-    if (legacyLetter) {
-      migratedInputs.push({
-        id: `${String(raw.id || 'job')}-letter`,
-        category: 'motivation_letter',
-        title: `Motivation Letter — ${String(raw.company || raw.title || 'Application')}`,
-        overleafUrl: legacyLetter,
-        description: '',
-      });
-    }
-    documents = buildDocuments(migratedInputs);
-  }
-
-  return {
-    ...(raw as unknown as JobRecord),
-    documents,
-  };
-}
-
-function migrateMasterDoc(raw: Record<string, unknown>): MasterDocument {
-  return {
-    ...(raw as unknown as MasterDocument),
-    category: normalizeCategory(typeof raw.category === 'string' ? raw.category : 'others'),
-  };
-}
-
-function createDefaultSharedData(): SharedDataSnapshot {
-  return {
-    version: CURRENT_VERSION,
-    updatedAt: Date.now(),
-    jobs: INITIAL_JOBS,
-    masterDocuments: INITIAL_MASTER_DOCUMENTS,
-  };
-}
-
-function loadSharedData(): SharedDataSnapshot {
-  try {
-    const rawV2 = window.localStorage.getItem(STORAGE_KEY);
-    if (rawV2) {
-      const parsed = JSON.parse(rawV2) as Partial<SharedDataSnapshot>;
-      if (Array.isArray(parsed.jobs) && Array.isArray(parsed.masterDocuments)) {
-        return {
-          version: CURRENT_VERSION,
-          updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
-          jobs: parsed.jobs.map((j) => migrateJob(j as unknown as Record<string, unknown>)),
-          masterDocuments: parsed.masterDocuments.map((d) =>
-            migrateMasterDoc(d as unknown as Record<string, unknown>),
-          ),
-        };
-      }
-    }
-
-    const rawV1 = window.localStorage.getItem(LEGACY_STORAGE_KEY);
-    if (rawV1) {
-      const parsed = JSON.parse(rawV1) as { jobs?: unknown[]; masterDocuments?: unknown[] };
-      if (Array.isArray(parsed.jobs) && Array.isArray(parsed.masterDocuments)) {
-        return {
-          version: CURRENT_VERSION,
-          updatedAt: Date.now(),
-          jobs: parsed.jobs.map((j) => migrateJob(j as Record<string, unknown>)),
-          masterDocuments: parsed.masterDocuments.map((d) =>
-            migrateMasterDoc(d as Record<string, unknown>),
-          ),
-        };
-      }
-    }
-  } catch {
-    // Fallback to clean seeded data if storage is unavailable/corrupt
-  }
-  return createDefaultSharedData();
-}
 
 function loadSessionRole(): UserRole {
   try {
     const raw = window.sessionStorage.getItem(SESSION_ROLE_KEY);
     if (raw === 'user' || raw === 'agent') return raw;
   } catch {
-    // Ignore storage read errors
+    // Ignore sessionStorage restrictions
   }
   return null;
 }
@@ -165,328 +74,532 @@ function persistSessionRole(role: UserRole): void {
       window.sessionStorage.setItem(SESSION_ROLE_KEY, role);
     }
   } catch {
-    // Ignore storage write errors
+    // Ignore sessionStorage restrictions
   }
 }
 
-function persistSharedData(snapshot: SharedDataSnapshot): void {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
-  } catch {
-    // Ignore storage quota errors in restricted preview browsers
+function timestampToIso(value: unknown): string | null {
+  if (!value) return null;
+  if (value instanceof Timestamp) return value.toDate().toISOString();
+  if (typeof value === 'string') return value;
+  if (typeof value === 'object' && 'toDate' in value && typeof (value as { toDate: () => Date }).toDate === 'function') {
+    return (value as { toDate: () => Date }).toDate().toISOString();
   }
+  return null;
+}
+
+function mapFirestoreJob(id: string, data: Record<string, unknown>): JobRecord {
+  const rawUpdate = (data.update && typeof data.update === 'object'
+    ? data.update
+    : {}) as Record<string, unknown>;
+  const rawDocs = Array.isArray(data.documents)
+    ? (data.documents as JobDocumentInput[])
+    : [];
+
+  return {
+    id,
+    serialNumber: typeof data.serialNumber === 'number' ? data.serialNumber : 1,
+    title: typeof data.title === 'string' ? data.title : 'Untitled Job',
+    company: typeof data.company === 'string' ? data.company : '',
+    location: typeof data.location === 'string' ? data.location : '',
+    workMode: typeof data.workMode === 'string' ? data.workMode : '',
+    postedDate: typeof data.postedDate === 'string' ? data.postedDate : '',
+    description: typeof data.description === 'string' ? data.description : '',
+    aiModifications: typeof data.aiModifications === 'string' ? data.aiModifications : '',
+    humanInputs: typeof data.humanInputs === 'string' ? data.humanInputs : '',
+    documents: sanitizeJobDocuments(rawDocs),
+    stage: data.stage === 'queued' ? 'queued' : 'filtered',
+    queueStatus:
+      data.queueStatus === 'working' || data.queueStatus === 'done'
+        ? data.queueStatus
+        : 'pending',
+    createdAt: timestampToIso(data.createdAt) || new Date().toISOString(),
+    approvedAt: timestampToIso(data.approvedAt),
+    processedAt: timestampToIso(data.processedAt),
+    createdByAgent: Boolean(data.createdByAgent),
+    update: {
+      status:
+        rawUpdate.status === 'update' ||
+        rawUpdate.status === 'interview' ||
+        rawUpdate.status === 'rejected'
+          ? rawUpdate.status
+          : 'waiting',
+      headline:
+        typeof rawUpdate.headline === 'string'
+          ? rawUpdate.headline
+          : 'Waiting for application update',
+      summary: typeof rawUpdate.summary === 'string' ? rawUpdate.summary : '',
+      updatedAt: timestampToIso(rawUpdate.updatedAt),
+      read: typeof rawUpdate.read === 'boolean' ? rawUpdate.read : true,
+    },
+  };
+}
+
+function mapFirestoreMasterDoc(id: string, data: Record<string, unknown>): MasterDocument {
+  return {
+    id,
+    title: typeof data.title === 'string' ? data.title : 'Untitled Template',
+    category: normalizeCategory(typeof data.category === 'string' ? data.category : 'others'),
+    overleafUrl: typeof data.overleafUrl === 'string' ? data.overleafUrl : '',
+    description: typeof data.description === 'string' ? data.description : '',
+    updatedAt: timestampToIso(data.updatedAt) || new Date().toISOString(),
+  };
+}
+
+function makeSafeId(prefix: string): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `${prefix}-${Date.now()}-${rand}`.replace(/[^a-zA-Z0-9_-]/g, '');
 }
 
 export interface AppStoreContextValue {
+  authReady: boolean;
+  user: User | null;
+  authError: string | null;
+  cloudError: string | null;
+  dataLoading: boolean;
+  sampleSeeded: boolean;
   role: UserRole;
   jobs: JobRecord[];
   masterDocuments: MasterDocument[];
-  loginAsUser: (username: string, password: string) => boolean;
-  loginAsAgent: () => void;
-  logout: () => void;
-  createJob: (input: CreateOrUpdateJobInput) => JobRecord;
-  updateJob: (id: string, input: CreateOrUpdateJobInput) => void;
-  deleteJob: (id: string) => void;
-  rejectJob: (id: string) => JobRecord | null;
-  updateHumanInputs: (id: string, humanInputs: string) => void;
-  updateJobDocuments: (id: string, documents: JobDocumentInput[]) => void;
-  approveJob: (id: string, humanInputs?: string) => JobRecord | null;
-  setQueueStatus: (id: string, status: QueueStatus) => void;
-  pushJobUpdate: (id: string, input: PushUpdateInput) => JobRecord | null;
-  simulateRandomUpdate: () => JobRecord | null;
-  markUpdateRead: (id: string) => void;
-  markAllUpdatesRead: () => void;
-  addMasterDoc: (doc: Omit<MasterDocument, 'id' | 'updatedAt'>) => MasterDocument;
-  updateMasterDoc: (id: string, doc: Omit<MasterDocument, 'id' | 'updatedAt'>) => void;
-  deleteMasterDoc: (id: string) => void;
-  resetDemoData: () => void;
+  signInWithGoogle: () => Promise<boolean>;
+  signOutAccount: () => Promise<void>;
+  enterUserPortal: () => void;
+  enterAgentPortal: () => void;
+  exitPortal: () => void;
+  createJob: (input: CreateOrUpdateJobInput) => Promise<boolean>;
+  updateJob: (id: string, input: CreateOrUpdateJobInput) => Promise<boolean>;
+  deleteJob: (id: string) => Promise<boolean>;
+  rejectJob: (id: string) => Promise<boolean>;
+  updateHumanInputs: (id: string, humanInputs: string) => Promise<boolean>;
+  updateJobDocuments: (id: string, documents: JobDocumentInput[]) => Promise<boolean>;
+  approveJob: (id: string, humanInputs?: string) => Promise<boolean>;
+  setQueueStatus: (id: string, status: QueueStatus) => Promise<boolean>;
+  pushJobUpdate: (id: string, input: PushUpdateInput) => Promise<boolean>;
+  simulateRandomUpdate: () => Promise<JobRecord | null>;
+  markUpdateRead: (id: string) => Promise<void>;
+  markAllUpdatesRead: () => Promise<void>;
+  addMasterDoc: (doc: Omit<MasterDocument, 'id' | 'updatedAt'>) => Promise<boolean>;
+  updateMasterDoc: (id: string, doc: Omit<MasterDocument, 'id' | 'updatedAt'>) => Promise<boolean>;
+  deleteMasterDoc: (id: string) => Promise<boolean>;
+  loadSampleData: () => Promise<boolean>;
 }
 
 const AppStoreContext = createContext<AppStoreContextValue | null>(null);
 
 export function AppStoreProvider({ children }: { children: ReactNode }) {
-  // Keep login role per-tab (sessionStorage) so User & Agent tabs can run side-by-side in real time
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [workspaceReady, setWorkspaceReady] = useState(false);
+  const [sampleSeeded, setSampleSeeded] = useState(false);
+  const [jobsLoaded, setJobsLoaded] = useState(false);
+  const [docsLoaded, setDocsLoaded] = useState(false);
   const [role, setRole] = useState<UserRole>(() => loadSessionRole());
-  const [data, setData] = useState<SharedDataSnapshot>(() => loadSharedData());
+  const [jobs, setJobs] = useState<JobRecord[]>([]);
+  const [masterDocuments, setMasterDocuments] = useState<MasterDocument[]>([]);
 
-  const dataRef = useRef<SharedDataSnapshot>(data);
-  const channelRef = useRef<BroadcastChannel | null>(null);
+  const jobsRef = useRef<JobRecord[]>([]);
+  const nextSerialRef = useRef<number>(1);
   const simCursorRef = useRef(0);
 
-  dataRef.current = data;
+  jobsRef.current = jobs;
 
-  const commitData = useCallback((updater: (prev: SharedDataSnapshot) => SharedDataSnapshot) => {
-    const prev = dataRef.current;
-    const nextRaw = updater(prev);
-    const next: SharedDataSnapshot = {
-      ...nextRaw,
-      version: CURRENT_VERSION,
-      updatedAt: Math.max(Date.now(), prev.updatedAt + 1),
-    };
-    dataRef.current = next;
-    setData(next);
-    persistSharedData(next);
-    try {
-      channelRef.current?.postMessage(next);
-    } catch {
-      // BroadcastChannel may be unavailable in older/restricted contexts
-    }
+  const surfaceWriteError = useCallback(
+    (error: unknown, operation: OperationType, path: string): false => {
+      if (isQuotaExceededError(error)) {
+        const msg = `Daily Firestore free-tier quota exceeded. Quotas reset at midnight Pacific. Manage database: ${getQuotaUpgradeUrl()}`;
+        setCloudError(msg);
+        return false;
+      }
+      setCloudError(
+        error instanceof Error ? error.message : 'Unable to sync change to Firestore.',
+      );
+      handleFirestoreError(error, operation, path);
+    },
+    [],
+  );
+
+  // 1. Auth readiness gate (onAuthStateChanged)
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+      if (!nextUser) {
+        setWorkspaceReady(false);
+        setJobsLoaded(false);
+        setDocsLoaded(false);
+        setJobs([]);
+        setMasterDocuments([]);
+        setSampleSeeded(false);
+        nextSerialRef.current = 1;
+        persistSessionRole(null);
+        setRole(null);
+      }
+    });
+    return unsubscribe;
   }, []);
 
-  // Write initial snapshot once if storage is empty so newly opened tabs see the same baseline
+  // 2. Ensure /users/{uid} workspace profile exists once authenticated
+  const uid = user?.uid ?? null;
+  const emailVerified = Boolean(user?.emailVerified);
+  const userDisplayName = user?.displayName ?? '';
+
   useEffect(() => {
-    try {
-      if (!window.localStorage.getItem(STORAGE_KEY)) {
-        persistSharedData(dataRef.current);
-      }
-    } catch {
-      // Ignore
-    }
-  }, []);
+    if (!authReady || !uid || !emailVerified) return;
 
-  // Subscribe to real-time updates across tabs/windows via BroadcastChannel + localStorage events
-  useEffect(() => {
-    const applyIncoming = (incoming: SharedDataSnapshot | null | undefined) => {
-      if (!incoming || !Array.isArray(incoming.jobs) || !Array.isArray(incoming.masterDocuments)) {
-        return;
-      }
-      if (incoming.updatedAt <= dataRef.current.updatedAt) {
-        return;
-      }
-      const normalized: SharedDataSnapshot = {
-        version: CURRENT_VERSION,
-        updatedAt: incoming.updatedAt,
-        jobs: incoming.jobs.map((j) => migrateJob(j as unknown as Record<string, unknown>)),
-        masterDocuments: incoming.masterDocuments.map((d) =>
-          migrateMasterDoc(d as unknown as Record<string, unknown>),
-        ),
-      };
-      dataRef.current = normalized;
-      setData(normalized);
-    };
+    let cancelled = false;
+    const workspacePath = `users/${uid}`;
+    const workspaceRef = doc(db, 'users', uid);
 
-    if (typeof BroadcastChannel !== 'undefined') {
-      const channel = new BroadcastChannel(SYNC_CHANNEL_NAME);
-      channelRef.current = channel;
-      channel.onmessage = (event: MessageEvent<SharedDataSnapshot>) => {
-        applyIncoming(event.data);
-      };
-    }
-
-    const handleStorage = (event: StorageEvent) => {
-      if (event.key !== STORAGE_KEY || !event.newValue) return;
+    async function ensureWorkspace() {
       try {
-        applyIncoming(JSON.parse(event.newValue) as SharedDataSnapshot);
-      } catch {
-        // Ignore malformed payloads
+        const snap = await getDoc(workspaceRef);
+        if (cancelled) return;
+        if (!snap.exists()) {
+          await setDoc(workspaceRef, {
+            ownerId: uid,
+            displayName: truncate(userDisplayName || 'My Workspace', LIMITS.maxDisplayName),
+            nextSerialNumber: 1,
+            sampleSeeded: false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          if (!cancelled) {
+            nextSerialRef.current = 1;
+            setSampleSeeded(false);
+          }
+        } else {
+          const data = snap.data();
+          if (typeof data.nextSerialNumber === 'number') {
+            nextSerialRef.current = data.nextSerialNumber;
+          }
+          setSampleSeeded(Boolean(data.sampleSeeded));
+        }
+        if (!cancelled) {
+          setWorkspaceReady(true);
+          setCloudError(null);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          surfaceWriteError(error, OperationType.GET, workspacePath);
+        }
       }
-    };
+    }
 
-    window.addEventListener('storage', handleStorage);
+    void ensureWorkspace();
     return () => {
-      window.removeEventListener('storage', handleStorage);
-      if (channelRef.current) {
-        channelRef.current.close();
-        channelRef.current = null;
-      }
+      cancelled = true;
     };
+  }, [authReady, uid, emailVerified, userDisplayName, surfaceWriteError]);
+
+  // 3. Live Firestore onSnapshot subscriptions (bounded, owner-scoped, gated on authReady + workspaceReady)
+  useEffect(() => {
+    if (!authReady || !uid || !emailVerified || !workspaceReady) return;
+
+    const jobsPath = `users/${uid}/jobs`;
+    const jobsQuery = query(
+      collection(db, 'users', uid, 'jobs'),
+      where('ownerId', '==', uid),
+      limit(100),
+    );
+
+    const unsubJobs = onSnapshot(
+      jobsQuery,
+      (snapshot) => {
+        const nextJobs = snapshot.docs.map((d) =>
+          mapFirestoreJob(d.id, d.data() as Record<string, unknown>),
+        );
+        const maxSerial = nextJobs.reduce((max, j) => Math.max(max, j.serialNumber), 0);
+        if (maxSerial + 1 > nextSerialRef.current) {
+          nextSerialRef.current = maxSerial + 1;
+        }
+        setJobs(nextJobs);
+        setJobsLoaded(true);
+        setCloudError(null);
+      },
+      (error) => {
+        setJobsLoaded(true);
+        surfaceWriteError(error, OperationType.LIST, jobsPath);
+      },
+    );
+
+    const docsPath = `users/${uid}/masterDocuments`;
+    const docsQuery = query(
+      collection(db, 'users', uid, 'masterDocuments'),
+      where('ownerId', '==', uid),
+      limit(100),
+    );
+
+    const unsubDocs = onSnapshot(
+      docsQuery,
+      (snapshot) => {
+        const nextDocs = snapshot.docs
+          .map((d) => mapFirestoreMasterDoc(d.id, d.data() as Record<string, unknown>))
+          .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+        setMasterDocuments(nextDocs);
+        setDocsLoaded(true);
+        setCloudError(null);
+      },
+      (error) => {
+        setDocsLoaded(true);
+        surfaceWriteError(error, OperationType.LIST, docsPath);
+      },
+    );
+
+    return () => {
+      unsubJobs();
+      unsubDocs();
+    };
+  }, [authReady, uid, emailVerified, workspaceReady, surfaceWriteError]);
+
+  const signInWithGoogle = useCallback(async (): Promise<boolean> => {
+    setAuthError(null);
+    try {
+      await signInWithPopup(auth, googleProvider);
+      return true;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Google sign-in failed.';
+      if (!msg.includes('popup-closed-by-user')) {
+        setAuthError(msg);
+      }
+      return false;
+    }
   }, []);
 
-  const loginAsUser = useCallback((username: string, password: string): boolean => {
-    const valid = username.trim() === 'user' && password === 'user';
-    if (!valid) return false;
+  const signOutAccount = useCallback(async () => {
+    persistSessionRole(null);
+    setRole(null);
+    await signOut(auth);
+  }, []);
+
+  const enterUserPortal = useCallback(() => {
     persistSessionRole('user');
     setRole('user');
-    return true;
   }, []);
 
-  const loginAsAgent = useCallback(() => {
+  const enterAgentPortal = useCallback(() => {
     persistSessionRole('agent');
     setRole('agent');
   }, []);
 
-  const logout = useCallback(() => {
+  const exitPortal = useCallback(() => {
     persistSessionRole(null);
     setRole(null);
   }, []);
 
   const createJob = useCallback(
-    (input: CreateOrUpdateJobInput): JobRecord => {
-      const now = new Date().toISOString();
-      const prevJobs = dataRef.current.jobs;
-      const maxSerial = prevJobs.reduce((max, j) => Math.max(max, j.serialNumber), 0);
-      const created: JobRecord = {
-        id: `job-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        serialNumber: maxSerial + 1,
-        title: input.title.trim(),
-        company: input.company?.trim() || 'Independent Opportunity',
-        location: input.location?.trim() || 'Remote',
-        workMode: input.workMode?.trim() || 'Flexible',
-        postedDate: now.slice(0, 10),
-        description: input.description.trim(),
-        aiModifications: input.aiModifications.trim(),
-        humanInputs: '',
-        documents: buildDocuments(input.documents),
-        stage: 'filtered',
-        queueStatus: 'pending',
-        createdAt: now,
-        approvedAt: null,
-        processedAt: null,
-        createdByAgent: true,
-        update: {
-          status: 'waiting',
-          headline: 'Waiting for application update',
-          summary: 'Added by agent. Awaiting user review and approval.',
-          updatedAt: null,
-          read: true,
-        },
-      };
-      commitData((prev) => ({
-        ...prev,
-        jobs: [created, ...prev.jobs],
-      }));
-      return created;
+    async (input: CreateOrUpdateJobInput): Promise<boolean> => {
+      if (!uid) return false;
+      const sanitized = sanitizeJobPayload(input);
+      if (!sanitized.title) return false;
+
+      const jobId = makeSafeId('job');
+      const nextSerial = Math.max(
+        nextSerialRef.current,
+        jobsRef.current.reduce((max, j) => Math.max(max, j.serialNumber), 0) + 1,
+      );
+      nextSerialRef.current = nextSerial + 1;
+
+      const path = `users/${uid}/jobs/${jobId}`;
+      try {
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'users', uid, 'jobs', jobId), {
+          ownerId: uid,
+          serialNumber: Math.min(nextSerial, LIMITS.maxSerialNumber),
+          title: sanitized.title,
+          company: sanitized.company,
+          location: sanitized.location,
+          workMode: sanitized.workMode,
+          postedDate: new Date().toISOString().slice(0, 10),
+          description: sanitized.description,
+          aiModifications: sanitized.aiModifications,
+          humanInputs: '',
+          documents: sanitized.documents,
+          stage: 'filtered',
+          queueStatus: 'pending',
+          createdByAgent: true,
+          approvedAt: null,
+          processedAt: null,
+          update: {
+            status: 'waiting',
+            headline: 'Waiting for application update',
+            summary: 'Added by agent. Awaiting user review and approval.',
+            updatedAt: null,
+            read: true,
+          },
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        batch.update(doc(db, 'users', uid), {
+          nextSerialNumber: Math.min(nextSerial + 1, LIMITS.maxSerialNumber),
+          updatedAt: serverTimestamp(),
+        });
+        await batch.commit();
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.CREATE, path);
+      }
     },
-    [commitData],
+    [uid, surfaceWriteError],
   );
 
   const updateJob = useCallback(
-    (id: string, input: CreateOrUpdateJobInput) => {
-      const docs = buildDocuments(input.documents);
-      commitData((prev) => ({
-        ...prev,
-        jobs: prev.jobs.map((job) =>
-          job.id === id
-            ? {
-                ...job,
-                title: input.title.trim(),
-                company: input.company?.trim() || job.company,
-                location: input.location?.trim() || job.location,
-                workMode: input.workMode?.trim() || job.workMode,
-                description: input.description.trim(),
-                aiModifications: input.aiModifications.trim(),
-                documents: docs,
-              }
-            : job,
-        ),
-      }));
+    async (id: string, input: CreateOrUpdateJobInput): Promise<boolean> => {
+      if (!uid) return false;
+      const sanitized = sanitizeJobPayload(input);
+      if (!sanitized.title) return false;
+      const path = `users/${uid}/jobs/${id}`;
+      try {
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
+          title: sanitized.title,
+          company: sanitized.company,
+          location: sanitized.location,
+          workMode: sanitized.workMode,
+          description: sanitized.description,
+          aiModifications: sanitized.aiModifications,
+          documents: sanitized.documents,
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.UPDATE, path);
+      }
     },
-    [commitData],
+    [uid, surfaceWriteError],
   );
 
   const deleteJob = useCallback(
-    (id: string) => {
-      commitData((prev) => ({
-        ...prev,
-        jobs: prev.jobs.filter((job) => job.id !== id),
-      }));
+    async (id: string): Promise<boolean> => {
+      if (!uid) return false;
+      const path = `users/${uid}/jobs/${id}`;
+      try {
+        await deleteDoc(doc(db, 'users', uid, 'jobs', id));
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.DELETE, path);
+      }
     },
-    [commitData],
+    [uid, surfaceWriteError],
   );
 
   const rejectJob = useCallback(
-    (id: string): JobRecord | null => {
-      const existing = dataRef.current.jobs.find((job) => job.id === id) || null;
-      if (!existing) return null;
-      commitData((prev) => ({
-        ...prev,
-        jobs: prev.jobs.filter((job) => job.id !== id),
-      }));
-      return existing;
-    },
-    [commitData],
+    async (id: string): Promise<boolean> => deleteJob(id),
+    [deleteJob],
   );
 
   const updateHumanInputs = useCallback(
-    (id: string, humanInputs: string) => {
-      commitData((prev) => ({
-        ...prev,
-        jobs: prev.jobs.map((job) => (job.id === id ? { ...job, humanInputs } : job)),
-      }));
+    async (id: string, humanInputs: string): Promise<boolean> => {
+      if (!uid) return false;
+      const existing = jobsRef.current.find((j) => j.id === id);
+      const safeInputs = truncate(humanInputs, LIMITS.maxHumanInputs);
+      // Skip no-op writes to preserve daily write quota
+      if (existing && existing.humanInputs === safeInputs) return true;
+      const path = `users/${uid}/jobs/${id}`;
+      try {
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
+          humanInputs: safeInputs,
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.UPDATE, path);
+      }
     },
-    [commitData],
+    [uid, surfaceWriteError],
   );
 
   const updateJobDocuments = useCallback(
-    (id: string, documents: JobDocumentInput[]) => {
-      const normalizedDocs = buildDocuments(documents);
-      commitData((prev) => ({
-        ...prev,
-        jobs: prev.jobs.map((job) => (job.id === id ? { ...job, documents: normalizedDocs } : job)),
-      }));
+    async (id: string, documents: JobDocumentInput[]): Promise<boolean> => {
+      if (!uid) return false;
+      const path = `users/${uid}/jobs/${id}`;
+      try {
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
+          documents: sanitizeJobDocuments(documents),
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.UPDATE, path);
+      }
     },
-    [commitData],
+    [uid, surfaceWriteError],
   );
 
   const approveJob = useCallback(
-    (id: string, humanInputs?: string): JobRecord | null => {
-      const existing = dataRef.current.jobs.find((job) => job.id === id);
-      if (!existing) return null;
-      const now = new Date().toISOString();
-      const updatedJob: JobRecord = {
-        ...existing,
-        humanInputs: humanInputs !== undefined ? humanInputs : existing.humanInputs,
-        stage: 'queued',
-        queueStatus: 'pending',
-        approvedAt: now,
-      };
-      commitData((prev) => ({
-        ...prev,
-        jobs: prev.jobs.map((job) => (job.id === id ? updatedJob : job)),
-      }));
-      return updatedJob;
+    async (id: string, humanInputs?: string): Promise<boolean> => {
+      if (!uid) return false;
+      const existing = jobsRef.current.find((j) => j.id === id);
+      if (!existing) return false;
+      const safeInputs = truncate(
+        humanInputs !== undefined ? humanInputs : existing.humanInputs,
+        LIMITS.maxHumanInputs,
+      );
+      const path = `users/${uid}/jobs/${id}`;
+      try {
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
+          humanInputs: safeInputs,
+          stage: 'queued',
+          queueStatus: 'pending',
+          approvedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.UPDATE, path);
+      }
     },
-    [commitData],
+    [uid, surfaceWriteError],
   );
 
   const setQueueStatus = useCallback(
-    (id: string, status: QueueStatus) => {
-      const now = new Date().toISOString();
-      commitData((prev) => ({
-        ...prev,
-        jobs: prev.jobs.map((job) => {
-          if (job.id !== id) return job;
-          return {
-            ...job,
-            stage: 'queued',
-            queueStatus: status,
-            processedAt: status === 'done' ? now : job.processedAt,
-          };
-        }),
-      }));
+    async (id: string, status: QueueStatus): Promise<boolean> => {
+      if (!uid) return false;
+      const existing = jobsRef.current.find((j) => j.id === id);
+      if (!existing || existing.queueStatus === status) return true;
+      const path = `users/${uid}/jobs/${id}`;
+      try {
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
+          queueStatus: status,
+          processedAt: status === 'done' ? serverTimestamp() : existing.processedAt ? Timestamp.fromDate(new Date(existing.processedAt)) : null,
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.UPDATE, path);
+      }
     },
-    [commitData],
+    [uid, surfaceWriteError],
   );
 
   const pushJobUpdate = useCallback(
-    (id: string, input: PushUpdateInput): JobRecord | null => {
-      const existing = dataRef.current.jobs.find((job) => job.id === id);
-      if (!existing) return null;
-      const now = new Date().toISOString();
-      const updatedJob: JobRecord = {
-        ...existing,
-        update: {
-          status: input.status,
-          headline: input.headline.trim(),
-          summary: input.summary.trim(),
-          updatedAt: now,
-          read: false,
-        },
-      };
-      commitData((prev) => ({
-        ...prev,
-        jobs: prev.jobs.map((job) => (job.id === id ? updatedJob : job)),
-      }));
-      return updatedJob;
+    async (id: string, input: PushUpdateInput): Promise<boolean> => {
+      if (!uid) return false;
+      const path = `users/${uid}/jobs/${id}`;
+      try {
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
+          update: {
+            status: input.status,
+            headline: truncate(input.headline, LIMITS.maxUpdateHeadline),
+            summary: truncate(input.summary, LIMITS.maxUpdateSummary),
+            updatedAt: serverTimestamp(),
+            read: false,
+          },
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.UPDATE, path);
+      }
     },
-    [commitData],
+    [uid, surfaceWriteError],
   );
 
-  const simulateRandomUpdate = useCallback((): JobRecord | null => {
-    const prevJobs = dataRef.current.jobs;
+  const simulateRandomUpdate = useCallback(async (): Promise<JobRecord | null> => {
+    if (!uid) return null;
+    const prevJobs = jobsRef.current;
     if (prevJobs.length === 0) return null;
 
-    const now = new Date().toISOString();
     const payload = SIMULATED_UPDATE_POOL[simCursorRef.current % SIMULATED_UPDATE_POOL.length];
     simCursorRef.current += 1;
 
@@ -501,113 +614,193 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
     if (!candidate) return null;
 
-    const updated: JobRecord = {
-      ...candidate,
-      update: {
-        status: payload.status,
-        headline: payload.headline,
-        summary: `${candidate.company} — ${payload.summary}`,
-        updatedAt: now,
-        read: false,
-      },
-    };
+    const ok = await pushJobUpdate(candidate.id, {
+      status: payload.status,
+      headline: payload.headline,
+      summary: `${candidate.company} — ${payload.summary}`,
+    });
 
-    commitData((prev) => ({
-      ...prev,
-      jobs: prev.jobs.map((j) => (j.id === candidate.id ? updated : j)),
-    }));
-
-    return updated;
-  }, [commitData]);
+    return ok ? candidate : null;
+  }, [uid, pushJobUpdate]);
 
   const markUpdateRead = useCallback(
-    (id: string) => {
-      commitData((prev) => ({
-        ...prev,
-        jobs: prev.jobs.map((job) =>
-          job.id === id ? { ...job, update: { ...job.update, read: true } } : job,
-        ),
-      }));
+    async (id: string): Promise<void> => {
+      if (!uid) return;
+      const existing = jobsRef.current.find((j) => j.id === id);
+      if (!existing || existing.update.read) return;
+      const path = `users/${uid}/jobs/${id}`;
+      try {
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
+          'update.read': true,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        surfaceWriteError(error, OperationType.UPDATE, path);
+      }
     },
-    [commitData],
+    [uid, surfaceWriteError],
   );
 
-  const markAllUpdatesRead = useCallback(() => {
-    commitData((prev) => ({
-      ...prev,
-      jobs: prev.jobs.map((job) => ({
-        ...job,
-        update: { ...job.update, read: true },
-      })),
-    }));
-  }, [commitData]);
+  const markAllUpdatesRead = useCallback(async (): Promise<void> => {
+    if (!uid) return;
+    const unread = jobsRef.current.filter(
+      (j) => j.update.status !== 'waiting' && !j.update.read,
+    );
+    if (unread.length === 0) return;
+    try {
+      const batch = writeBatch(db);
+      for (const job of unread) {
+        batch.update(doc(db, 'users', uid, 'jobs', job.id), {
+          'update.read': true,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    } catch (error) {
+      surfaceWriteError(error, OperationType.UPDATE, `users/${uid}/jobs`);
+    }
+  }, [uid, surfaceWriteError]);
 
   const addMasterDoc = useCallback(
-    (doc: Omit<MasterDocument, 'id' | 'updatedAt'>): MasterDocument => {
-      const now = new Date().toISOString();
-      const created: MasterDocument = {
-        ...doc,
-        id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        category: normalizeCategory(doc.category),
-        title: doc.title.trim(),
-        overleafUrl: normalizeUrl(doc.overleafUrl),
-        description: doc.description.trim(),
-        updatedAt: now,
-      };
-      commitData((prev) => ({
-        ...prev,
-        masterDocuments: [created, ...prev.masterDocuments],
-      }));
-      return created;
+    async (input: Omit<MasterDocument, 'id' | 'updatedAt'>): Promise<boolean> => {
+      if (!uid) return false;
+      const safeUrl = normalizeSafeUrl(input.overleafUrl);
+      if (!safeUrl || !input.title.trim()) return false;
+      const docId = makeSafeId('doc');
+      const path = `users/${uid}/masterDocuments/${docId}`;
+      try {
+        await setDoc(doc(db, 'users', uid, 'masterDocuments', docId), {
+          ownerId: uid,
+          title: truncate(input.title, LIMITS.maxTitle),
+          category: normalizeCategory(input.category),
+          overleafUrl: safeUrl,
+          description: truncate(input.description, LIMITS.maxDocDescription),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.CREATE, path);
+      }
     },
-    [commitData],
+    [uid, surfaceWriteError],
   );
 
   const updateMasterDoc = useCallback(
-    (id: string, doc: Omit<MasterDocument, 'id' | 'updatedAt'>) => {
-      const now = new Date().toISOString();
-      commitData((prev) => ({
-        ...prev,
-        masterDocuments: prev.masterDocuments.map((item) =>
-          item.id === id
-            ? {
-                ...item,
-                ...doc,
-                category: normalizeCategory(doc.category),
-                title: doc.title.trim(),
-                overleafUrl: normalizeUrl(doc.overleafUrl),
-                description: doc.description.trim(),
-                updatedAt: now,
-              }
-            : item,
-        ),
-      }));
+    async (id: string, input: Omit<MasterDocument, 'id' | 'updatedAt'>): Promise<boolean> => {
+      if (!uid) return false;
+      const safeUrl = normalizeSafeUrl(input.overleafUrl);
+      if (!safeUrl || !input.title.trim()) return false;
+      const path = `users/${uid}/masterDocuments/${id}`;
+      try {
+        await updateDoc(doc(db, 'users', uid, 'masterDocuments', id), {
+          title: truncate(input.title, LIMITS.maxTitle),
+          category: normalizeCategory(input.category),
+          overleafUrl: safeUrl,
+          description: truncate(input.description, LIMITS.maxDocDescription),
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.UPDATE, path);
+      }
     },
-    [commitData],
+    [uid, surfaceWriteError],
   );
 
   const deleteMasterDoc = useCallback(
-    (id: string) => {
-      commitData((prev) => ({
-        ...prev,
-        masterDocuments: prev.masterDocuments.filter((item) => item.id !== id),
-      }));
+    async (id: string): Promise<boolean> => {
+      if (!uid) return false;
+      const path = `users/${uid}/masterDocuments/${id}`;
+      try {
+        await deleteDoc(doc(db, 'users', uid, 'masterDocuments', id));
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.DELETE, path);
+      }
     },
-    [commitData],
+    [uid, surfaceWriteError],
   );
 
-  const resetDemoData = useCallback(() => {
-    commitData(() => createDefaultSharedData());
-  }, [commitData]);
+  // Explicit one-time sample loader (never runs automatically on empty snapshots; <= 10 docs total)
+  const loadSampleData = useCallback(async (): Promise<boolean> => {
+    if (!uid) return false;
+    try {
+      const batch = writeBatch(db);
+      for (const job of INITIAL_JOBS) {
+        batch.set(doc(db, 'users', uid, 'jobs', job.id), {
+          ownerId: uid,
+          serialNumber: job.serialNumber,
+          title: truncate(job.title, LIMITS.maxTitle),
+          company: truncate(job.company, LIMITS.maxCompany),
+          location: truncate(job.location, LIMITS.maxLocation),
+          workMode: truncate(job.workMode, LIMITS.maxWorkMode),
+          postedDate: truncate(job.postedDate, LIMITS.maxPostedDate),
+          description: truncate(job.description, LIMITS.maxDescription),
+          aiModifications: truncate(job.aiModifications, LIMITS.maxAiModifications),
+          humanInputs: truncate(job.humanInputs, LIMITS.maxHumanInputs),
+          documents: sanitizeJobDocuments(job.documents),
+          stage: job.stage,
+          queueStatus: job.queueStatus,
+          createdByAgent: job.createdByAgent,
+          approvedAt: job.approvedAt ? Timestamp.fromDate(new Date(job.approvedAt)) : null,
+          processedAt: job.processedAt ? Timestamp.fromDate(new Date(job.processedAt)) : null,
+          update: {
+            status: job.update.status,
+            headline: truncate(job.update.headline, LIMITS.maxUpdateHeadline),
+            summary: truncate(job.update.summary, LIMITS.maxUpdateSummary),
+            updatedAt: job.update.updatedAt
+              ? Timestamp.fromDate(new Date(job.update.updatedAt))
+              : null,
+            read: job.update.read,
+          },
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      for (const tpl of INITIAL_MASTER_DOCUMENTS) {
+        batch.set(doc(db, 'users', uid, 'masterDocuments', tpl.id), {
+          ownerId: uid,
+          title: truncate(tpl.title, LIMITS.maxTitle),
+          category: normalizeCategory(tpl.category),
+          overleafUrl: normalizeSafeUrl(tpl.overleafUrl),
+          description: truncate(tpl.description, LIMITS.maxDocDescription),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      batch.update(doc(db, 'users', uid), {
+        sampleSeeded: true,
+        nextSerialNumber: INITIAL_JOBS.length + 1,
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+      nextSerialRef.current = INITIAL_JOBS.length + 1;
+      setSampleSeeded(true);
+      return true;
+    } catch (error) {
+      return surfaceWriteError(error, OperationType.WRITE, `users/${uid}`);
+    }
+  }, [uid, surfaceWriteError]);
+
+  const dataLoading = Boolean(user && emailVerified && (!workspaceReady || !jobsLoaded || !docsLoaded));
 
   const value = useMemo<AppStoreContextValue>(
     () => ({
+      authReady,
+      user,
+      authError,
+      cloudError,
+      dataLoading,
+      sampleSeeded,
       role,
-      jobs: data.jobs,
-      masterDocuments: data.masterDocuments,
-      loginAsUser,
-      loginAsAgent,
-      logout,
+      jobs,
+      masterDocuments,
+      signInWithGoogle,
+      signOutAccount,
+      enterUserPortal,
+      enterAgentPortal,
+      exitPortal,
       createJob,
       updateJob,
       deleteJob,
@@ -623,15 +816,23 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       addMasterDoc,
       updateMasterDoc,
       deleteMasterDoc,
-      resetDemoData,
+      loadSampleData,
     }),
     [
+      authReady,
+      user,
+      authError,
+      cloudError,
+      dataLoading,
+      sampleSeeded,
       role,
-      data.jobs,
-      data.masterDocuments,
-      loginAsUser,
-      loginAsAgent,
-      logout,
+      jobs,
+      masterDocuments,
+      signInWithGoogle,
+      signOutAccount,
+      enterUserPortal,
+      enterAgentPortal,
+      exitPortal,
       createJob,
       updateJob,
       deleteJob,
@@ -647,7 +848,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       addMasterDoc,
       updateMasterDoc,
       deleteMasterDoc,
-      resetDemoData,
+      loadSampleData,
     ],
   );
 

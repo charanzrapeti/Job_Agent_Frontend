@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { App, Button, Drawer, Empty, Popconfirm, Table, Tabs } from 'antd';
+import { Alert, App, Button, Drawer, Empty, Popconfirm, Spin, Table, Tabs } from 'antd';
 import type { TableColumnsType } from 'antd';
 import {
+  ArrowLeftRight,
   BellRing,
   Briefcase,
   ChevronRight,
+  Database,
   FileText,
   LogOut,
   Menu,
-  RotateCcw,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import type { JobRecord, QueueStatus, UserJobsTab, UserPage } from '../types';
@@ -26,14 +27,18 @@ const TAB_ORDER: UserJobsTab[] = ['filtered', 'queue', 'updates'];
 export function UserPortal() {
   const {
     jobs,
-    logout,
+    dataLoading,
+    cloudError,
+    sampleSeeded,
+    exitPortal,
+    signOutAccount,
     updateHumanInputs,
     approveJob,
     rejectJob,
     simulateRandomUpdate,
     markUpdateRead,
     markAllUpdatesRead,
-    resetDemoData,
+    loadSampleData,
   } = useAppStore();
   const { notification, message } = App.useApp();
 
@@ -43,28 +48,28 @@ export function UserPortal() {
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [queueFilter, setQueueFilter] = useState<'all' | QueueStatus>('all');
   const [expandedUpdateId, setExpandedUpdateId] = useState<string | null>(null);
+  const [seeding, setSeeding] = useState(false);
 
   const touchStartX = useRef<number | null>(null);
   const touchStartY = useRef<number | null>(null);
   const seenUpdateTimestamps = useRef<Record<string, string | null>>({});
 
-  // Clear open detail view automatically if the job was deleted from another tab (e.g. Agent)
   useEffect(() => {
-    if (selectedJobId && !jobs.some((j) => j.id === selectedJobId)) {
+    if (!dataLoading && selectedJobId && !jobs.some((j) => j.id === selectedJobId)) {
       setSelectedJobId(null);
-      message.info('This job was removed from the shared list.');
+      message.info('This job was removed from Firestore.');
     }
-  }, [jobs, selectedJobId, message]);
+  }, [dataLoading, jobs, selectedJobId, message]);
 
-  // Trigger popup notification whenever a NEW update arrives (local simulate OR real-time from Agent tab)
   useEffect(() => {
+    if (dataLoading) return;
     const prevMap = seenUpdateTimestamps.current;
-    const isInitialMount = Object.keys(prevMap).length === 0;
+    const isInitialLoad = Object.keys(prevMap).length === 0;
 
     for (const job of jobs) {
       const nextTs = job.update.updatedAt;
       const prevTs = prevMap[job.id];
-      if (!isInitialMount && nextTs && nextTs !== prevTs && job.update.status !== 'waiting') {
+      if (!isInitialLoad && nextTs && nextTs !== prevTs && job.update.status !== 'waiting') {
         const notifType =
           job.update.status === 'rejected'
             ? 'error'
@@ -82,13 +87,13 @@ export function UserPortal() {
             setSelectedJobId(null);
             setActiveTab('updates');
             setExpandedUpdateId(job.id);
-            markUpdateRead(job.id);
+            void markUpdateRead(job.id);
           },
         });
       }
       prevMap[job.id] = nextTs;
     }
-  }, [jobs, notification, markUpdateRead]);
+  }, [dataLoading, jobs, notification, markUpdateRead]);
 
   const filteredJobs = useMemo(
     () =>
@@ -161,33 +166,43 @@ export function UserPortal() {
     }
   };
 
-  const handleApprove = (id: string, humanInputs: string) => {
-    const approved = approveJob(id, humanInputs);
-    if (approved) {
-      message.success('Approved — sent to Queue and Agent Pending Actions');
+  const handleApprove = async (id: string, humanInputs: string) => {
+    const ok = await approveJob(id, humanInputs);
+    if (ok) {
+      message.success('Approved — synced to Queue and Agent Pending Actions');
       setSelectedJobId(null);
       setActiveTab('queue');
       setQueueFilter('all');
     }
   };
 
-  const handleReject = (id: string) => {
-    const removed = rejectJob(id);
-    if (removed) {
-      message.success('Job rejected and deleted for both User and Agent');
+  const handleReject = async (id: string) => {
+    const ok = await rejectJob(id);
+    if (ok) {
+      message.success('Job rejected and deleted from Firestore');
       if (selectedJobId === id) {
         setSelectedJobId(null);
       }
     }
   };
 
-  const handleSimulateUpdate = () => {
-    const updated = simulateRandomUpdate();
+  const handleSimulateUpdate = async () => {
+    const updated = await simulateRandomUpdate();
     if (!updated) {
       message.info('No jobs available to update yet.');
       return;
     }
     setExpandedUpdateId(updated.id);
+  };
+
+  const handleLoadSamples = async () => {
+    setSeeding(true);
+    try {
+      const ok = await loadSampleData();
+      if (ok) message.success('Sample jobs and templates saved to Firestore');
+    } finally {
+      setSeeding(false);
+    }
   };
 
   const filteredColumns: TableColumnsType<JobRecord> = [
@@ -223,16 +238,12 @@ export function UserPortal() {
         <div className="inline-flex items-center justify-end gap-2">
           <Popconfirm
             title="Reject and delete this job?"
-            description="It will be removed from both User and Agent portals."
+            description="It will be deleted from Firestore for both User and Agent."
             okText="Reject & Delete"
             okButtonProps={{ danger: true }}
-            onConfirm={() => handleReject(record.id)}
+            onConfirm={() => void handleReject(record.id)}
           >
-            <Button
-              danger
-              type="text"
-              className="h-9 px-3 whitespace-nowrap"
-            >
+            <Button danger type="text" className="h-9 px-3 whitespace-nowrap">
               Reject
             </Button>
           </Popconfirm>
@@ -314,10 +325,28 @@ export function UserPortal() {
         filteredJobs.length === 0 ? (
           <div className="bg-white border border-slate-200 rounded-xl py-16 px-6">
             <Empty
-              description="No jobs waiting in Filtered Jobs right now."
+              description={
+                jobs.length === 0
+                  ? 'Your Cloud Firestore workspace is empty. Load sample jobs or add one from the Agent portal.'
+                  : 'All filtered jobs have been reviewed and approved into the queue.'
+              }
               image={Empty.PRESENTED_IMAGE_SIMPLE}
             >
-              <Button onClick={() => setActiveTab('queue')}>Go to Queue</Button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {jobs.length === 0 && !sampleSeeded && (
+                  <Button
+                    type="primary"
+                    loading={seeding}
+                    icon={<Database className="h-4 w-4" aria-hidden="true" />}
+                    onClick={() => void handleLoadSamples()}
+                  >
+                    Load Sample Data
+                  </Button>
+                )}
+                {jobs.length > 0 && (
+                  <Button onClick={() => setActiveTab('queue')}>Go to Queue</Button>
+                )}
+              </div>
             </Empty>
           </div>
         ) : (
@@ -367,7 +396,7 @@ export function UserPortal() {
               ))}
             </div>
             <span className="text-xs text-slate-500 whitespace-nowrap">
-              Updated live by your agent
+              Live via Cloud Firestore
             </span>
           </div>
 
@@ -427,7 +456,7 @@ export function UserPortal() {
                 <Button
                   type="text"
                   size="small"
-                  onClick={markAllUpdatesRead}
+                  onClick={() => void markAllUpdatesRead()}
                   className="text-slate-600 hover:!text-slate-900 whitespace-nowrap"
                 >
                   Mark all read
@@ -437,7 +466,7 @@ export function UserPortal() {
                 type="text"
                 size="small"
                 icon={<BellRing className="h-3.5 w-3.5" aria-hidden="true" />}
-                onClick={handleSimulateUpdate}
+                onClick={() => void handleSimulateUpdate()}
                 className="text-slate-500 hover:!text-indigo-700 whitespace-nowrap"
                 title="Preview an incoming email status notification"
               >
@@ -464,7 +493,7 @@ export function UserPortal() {
                       type="button"
                       onClick={() => {
                         setExpandedUpdateId(isExpanded ? null : job.id);
-                        if (!job.update.read) markUpdateRead(job.id);
+                        if (!job.update.read) void markUpdateRead(job.id);
                       }}
                       className="w-full text-left px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/80 transition-colors cursor-pointer"
                     >
@@ -550,11 +579,11 @@ export function UserPortal() {
 
         <Button
           type="text"
-          icon={<LogOut className="h-4 w-4 text-slate-500" aria-hidden="true" />}
-          onClick={logout}
+          icon={<ArrowLeftRight className="h-4 w-4 text-slate-500" aria-hidden="true" />}
+          onClick={exitPortal}
           className="h-9 px-3 text-slate-600 hover:!text-slate-900 whitespace-nowrap shrink-0"
         >
-          Sign Out
+          Switch Portal
         </Button>
       </header>
 
@@ -610,21 +639,19 @@ export function UserPortal() {
           <button
             type="button"
             onClick={() => {
-              resetDemoData();
               setDrawerOpen(false);
-              setSelectedJobId(null);
-              message.success('Sample data restored');
+              exitPortal();
             }}
-            className="w-full flex items-center gap-3 px-3.5 py-2 rounded-lg text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-700 transition-colors cursor-pointer"
+            className="w-full flex items-center gap-3 px-3.5 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
           >
-            <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Reset sample data</span>
+            <ArrowLeftRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>Switch Portal</span>
           </button>
           <button
             type="button"
             onClick={() => {
               setDrawerOpen(false);
-              logout();
+              void signOutAccount();
             }}
             className="w-full flex items-center gap-3 px-3.5 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
           >
@@ -635,7 +662,17 @@ export function UserPortal() {
       </Drawer>
 
       <main className="flex-1">
-        {activePage === 'documents' ? (
+        {cloudError && (
+          <div className="max-w-[1040px] mx-auto px-4 sm:px-6 pt-4">
+            <Alert type="error" showIcon title={cloudError} />
+          </div>
+        )}
+
+        {dataLoading ? (
+          <div className="py-24 flex items-center justify-center">
+            <Spin size="large" description="Syncing with Cloud Firestore..." />
+          </div>
+        ) : activePage === 'documents' ? (
           <MyDocumentsView />
         ) : selectedJob ? (
           <JobDetailView
