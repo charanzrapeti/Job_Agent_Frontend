@@ -55,31 +55,31 @@ export function LoginView() {
           </Button>
         ) : (
           <span className="text-xs text-slate-500 whitespace-nowrap shrink-0">
-            Cloud Firestore Workspace
+            Synced via Google Account
           </span>
         )}
       </header>
 
       <main className="flex-1 flex items-center justify-center px-4 py-12 sm:px-6 lg:px-8">
         {!user ? (
-          <div className="w-full max-w-[520px] bg-white border border-slate-200 rounded-xl p-8 sm:p-10">
+          <div className="w-full max-w-[460px] bg-white border border-slate-200 rounded-xl p-8 sm:p-9">
             <Title
               level={1}
               style={{
                 fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif",
-                fontSize: 'clamp(1.75rem, 3vw, 2.2rem)',
+                fontSize: 'clamp(1.65rem, 2.8vw, 2rem)',
                 fontWeight: 600,
-                lineHeight: 1.18,
+                lineHeight: 1.2,
                 letterSpacing: '-0.025em',
                 color: '#0F172A',
-                marginBottom: 12,
+                marginBottom: 10,
               }}
             >
               Sign in to JobPulse
             </Title>
-            <Paragraph style={{ fontSize: 15, color: '#475569', marginBottom: 24, lineHeight: 1.6 }}>
-              Connect your Google account to access your private Cloud Firestore workspace—synced
-              live across web, your computer&apos;s AI agent, and your future Android app.
+            <Paragraph style={{ fontSize: 15, color: '#475569', marginBottom: 28, lineHeight: 1.6 }}>
+              Sign in once with your Google account to access both your User and Agent portals,
+              linked and synced in real time through Cloud Firestore.
             </Paragraph>
 
             {authError && (
@@ -94,13 +94,11 @@ export function LoginView() {
               onClick={() => void handleGoogleSignIn()}
               className="h-11"
             >
-              Continue with Google
+              <span className="inline-flex items-center justify-center gap-2">
+                <span>Continue with Google</span>
+                <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+              </span>
             </Button>
-
-            <div className="pt-5 mt-6 border-t border-slate-100 text-xs text-slate-500 leading-relaxed">
-              Your jobs, human notes, and Overleaf templates are isolated privately to your
-              verified Google account via Firestore security rules.
-            </div>
           </div>
         ) : !user.emailVerified ? (
           <div className="w-full max-w-[520px] bg-white border border-slate-200 rounded-xl p-8">
@@ -133,11 +131,11 @@ export function LoginView() {
                   marginBottom: 12,
                 }}
               >
-                Choose your workspace portal
+                Choose your portal
               </Title>
               <Paragraph style={{ fontSize: 15, color: '#475569', marginBottom: 0, lineHeight: 1.6 }}>
-                Both portals connect live to your Cloud Firestore database. Open User in one tab
-                and Agent in another to watch updates sync instantaneously across devices.
+                Both portals share your signed-in Google account so every job, human note, document
+                link, and status update stays connected in real time across web and Android.
               </Paragraph>
             </div>
 
@@ -146,10 +144,10 @@ export function LoginView() {
                 <div>
                   <div className="flex items-center gap-2.5 text-slate-900 mb-2">
                     <Briefcase className="h-5 w-5 text-indigo-600 shrink-0" aria-hidden="true" />
-                    <h2 className="font-display text-lg font-semibold m-0">User Portal</h2>
+                    <h2 className="font-display text-lg font-semibold m-0">Login as User</h2>
                   </div>
                   <p className="text-sm text-slate-600 mb-6 leading-relaxed">
-                    Review filtered roles, read Overleaf CV and motivation letter changes, leave
+                    Review filtered roles, read Overleaf CV and motivation letter changes, submit
                     human feedback, approve or reject jobs, and track email updates.
                   </p>
                 </div>
@@ -168,7 +166,7 @@ export function LoginView() {
                     </span>
                   </Button>
                   <div className="pt-5 mt-6 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-                    <span>Synced to Firestore</span>
+                    <span>Linked to this account</span>
                     <span className="font-mono-num whitespace-nowrap">
                       {filteredCount} filtered
                     </span>
@@ -180,11 +178,11 @@ export function LoginView() {
                 <div>
                   <div className="flex items-center gap-2.5 text-slate-900 mb-2">
                     <Bot className="h-5 w-5 text-indigo-600 shrink-0" aria-hidden="true" />
-                    <h2 className="font-display text-lg font-semibold m-0">Agent Portal</h2>
+                    <h2 className="font-display text-lg font-semibold m-0">Login as Agent</h2>
                   </div>
                   <p className="text-sm text-slate-600 mb-6 leading-relaxed">
-                    Add new assigned jobs with structured Overleaf document entries, inspect human
-                    inputs from approved roles, and update queue execution statuses.
+                    Create assigned jobs with AI edits and Overleaf document links, and process
+                    approved jobs arriving in Pending Actions from the User portal.
                   </p>
                 </div>
 
@@ -202,7 +200,7 @@ export function LoginView() {
                     </span>
                   </Button>
                   <div className="pt-5 mt-6 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-                    <span>Direct access · Same account</span>
+                    <span>Linked to this account</span>
                     <span className="font-mono-num whitespace-nowrap">
                       {pendingCount} active in queue
                     </span>

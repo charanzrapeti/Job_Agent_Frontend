@@ -26,6 +26,7 @@ export const INITIAL_JOBS: JobRecord[] = [
     location: 'Berlin, Germany',
     workMode: 'Hybrid',
     postedDate: '2026-12-22',
+    applicationUrl: 'https://careers.northbeamlabs.example/jobs/senior-frontend-design-systems',
     description:
       'Northbeam Labs builds collaborative observability software for platform engineering teams across Europe. You will architect and maintain our React and TypeScript component library, define accessibility and theming tokens, and partner closely with product designers to ship crisp high-density dashboards.\n\nKey Responsibilities:\n- Own core React 19 UI primitives, tables, and form flows used by 12 product squads.\n- Improve rendering performance for large datasets exceeding 25,000 live rows.\n- Establish automated visual regression tests and clean documentation guidelines.\n- Mentor mid-level engineers on state architecture and WCAG AA accessibility.',
     aiModifications:
@@ -71,6 +72,7 @@ export const INITIAL_JOBS: JobRecord[] = [
     location: 'Amsterdam, Netherlands',
     workMode: 'Remote (EU)',
     postedDate: '2026-12-23',
+    applicationUrl: 'https://careers.kestrelmobility.example/jobs/product-engineer-web-mobile',
     description:
       'Join the core rider experience team at Kestrel Mobility to build responsive web portals and companion Android workflows for regional fleet operators. You will ship end-to-end features across TypeScript, React, REST APIs, and mobile-first touch layouts.\n\nWhat We Look For:\n- Strong command of modern React hooks, SPA navigation, and offline-resilient client state.\n- Comfort translating desktop analytics screens into clean touch-friendly mobile experiences.\n- Experience collaborating with automation and data engineering teammates.',
     aiModifications:
@@ -116,6 +118,7 @@ export const INITIAL_JOBS: JobRecord[] = [
     location: 'Munich, Germany',
     workMode: 'Hybrid',
     postedDate: '2026-12-23',
+    applicationUrl: 'https://careers.alderautomation.example/jobs/ai-workflow-interface-engineer',
     description:
       'Alder Automation designs human-in-the-loop review interfaces where specialists audit, annotate, and approve actions proposed by autonomous software agents. You will build review queues, diff views, structured feedback editors, and live notification feeds.\n\nKey Qualifications:\n- Proven experience building clean workflow tools with Ant Design or comparable component kits.\n- Keen eye for typography, scannable tables, and low-friction human approval flows.\n- Ability to iterate rapidly with research engineers on agent telemetry schemas.',
     aiModifications:
@@ -169,6 +172,7 @@ export const INITIAL_JOBS: JobRecord[] = [
     location: 'Zurich, Switzerland',
     workMode: 'On-site / Flexible',
     postedDate: '2026-12-21',
+    applicationUrl: 'https://careers.helvetiacloudgrid.example/jobs/fullstack-typescript-engineer',
     description:
       'Build internal energy scheduling dashboards and customer-facing portal features using React, TypeScript, Node.js, and modern SQL tooling. You will own API contracts from UI form inputs through background job scheduling and notification dispatch.\n\nResponsibilities:\n- Design reliable queue monitoring screens and status audit trails.\n- Pair with security engineers on clean role-based access views.\n- Maintain concise, tested React modules and responsive layouts.',
     aiModifications:
@@ -215,6 +219,7 @@ export const INITIAL_JOBS: JobRecord[] = [
     location: 'London, United Kingdom',
     workMode: 'Remote (UK/EU)',
     postedDate: '2026-12-19',
+    applicationUrl: 'https://careers.claramed.example/jobs/frontend-architect-healthcare-ops',
     description:
       'ClaraMed builds clinician scheduling and triage dashboards deployed in outpatient clinics. You will lead frontend architecture standards, accessibility audits, and crisp mobile web support for on-call staff.\n\nMust-Haves:\n- 5+ years delivering React + TypeScript SaaS products.\n- Experience with calm, high-legibility interfaces for time-critical review tasks.\n- Track record collaborating smoothly across design, clinical ops, and QA.',
     aiModifications:
@@ -261,6 +266,7 @@ export const INITIAL_JOBS: JobRecord[] = [
     location: 'Dublin, Ireland',
     workMode: 'Hybrid',
     postedDate: '2026-12-18',
+    applicationUrl: 'https://careers.veridianmetrics.example/jobs/software-engineer-analytics-studio',
     description:
       'Help build next-generation reporting interfaces for finance and operations analysts. You will design spreadsheet-like filter views, report exporters, and scheduled summary notifications.',
     aiModifications:

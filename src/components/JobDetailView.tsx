@@ -6,8 +6,8 @@ import { LIMITS } from '../firebase/validators';
 import type { JobRecord } from '../types';
 import { getDocumentIcon } from './MyDocumentsView';
 import {
+  formatPostedLabel,
   formatSerial,
-  formatShortDate,
   formatTimestamp,
   QueueStatusText,
   UpdateStatusText,
@@ -165,9 +165,29 @@ export function JobDetailView({
             <span>{job.location}</span>
             <span aria-hidden="true">·</span>
             <span>{job.workMode}</span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono-num text-xs">Posted {formatShortDate(job.postedDate)}</span>
+            {formatPostedLabel(job.postedDate) && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono-num text-xs font-medium text-indigo-600">
+                  {formatPostedLabel(job.postedDate)}
+                </span>
+              </>
+            )}
           </div>
+          {job.applicationUrl && (
+            <div className="pt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+              <span className="text-slate-500 shrink-0">Application Link:</span>
+              <a
+                href={job.applicationUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 text-indigo-600 hover:text-indigo-800 hover:underline font-medium break-all"
+              >
+                <span>{job.applicationUrl}</span>
+                <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              </a>
+            </div>
+          )}
         </section>
 
         {!isFiltered && (

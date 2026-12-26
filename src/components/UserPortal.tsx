@@ -4,6 +4,7 @@ import type { TableColumnsType } from 'antd';
 import {
   ArrowLeftRight,
   BellRing,
+  Bot,
   Briefcase,
   ChevronRight,
   Database,
@@ -26,10 +27,14 @@ const TAB_ORDER: UserJobsTab[] = ['filtered', 'queue', 'updates'];
 
 export function UserPortal() {
   const {
+    user,
     jobs,
     dataLoading,
     cloudError,
     sampleSeeded,
+    agentConnected,
+    agentLabel,
+    agentLastSeenAt,
     exitPortal,
     signOutAccount,
     updateHumanInputs,
@@ -580,7 +585,7 @@ export function UserPortal() {
         <Button
           type="text"
           icon={<ArrowLeftRight className="h-4 w-4 text-slate-500" aria-hidden="true" />}
-          onClick={exitPortal}
+          onClick={() => void exitPortal()}
           className="h-9 px-3 text-slate-600 hover:!text-slate-900 whitespace-nowrap shrink-0"
         >
           Switch Portal
@@ -635,29 +640,58 @@ export function UserPortal() {
           </button>
         </nav>
 
-        <div className="pt-4 border-t border-slate-200 space-y-1">
-          <button
-            type="button"
-            onClick={() => {
-              setDrawerOpen(false);
-              exitPortal();
-            }}
-            className="w-full flex items-center gap-3 px-3.5 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
-          >
-            <ArrowLeftRight className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Switch Portal</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setDrawerOpen(false);
-              void signOutAccount();
-            }}
-            className="w-full flex items-center gap-3 px-3.5 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
-          >
-            <LogOut className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Sign Out</span>
-          </button>
+        <div className="pt-4 border-t border-slate-200 space-y-4">
+          <div className="px-2 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                Linked Agent
+              </span>
+              <span
+                className={`inline-flex items-center gap-1.5 text-xs font-medium ${
+                  agentConnected ? 'text-emerald-700' : 'text-slate-500'
+                }`}
+              >
+                <Bot className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{agentConnected ? 'Connected' : 'Offline'}</span>
+              </span>
+            </div>
+            <div className="text-xs font-medium text-slate-800 truncate">{agentLabel}</div>
+            {user && (
+              <div className="text-xs text-slate-500 truncate">
+                {user.displayName || user.email}
+              </div>
+            )}
+            <div className="font-mono-num text-[11px] text-slate-400">
+              {agentLastSeenAt
+                ? `Last seen ${formatTimestamp(agentLastSeenAt)}`
+                : 'Not linked yet'}
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-slate-100 space-y-1">
+            <button
+              type="button"
+              onClick={() => {
+                setDrawerOpen(false);
+                void exitPortal();
+              }}
+              className="w-full flex items-center gap-3 px-3.5 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
+            >
+              <ArrowLeftRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Switch Portal</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDrawerOpen(false);
+                void signOutAccount();
+              }}
+              className="w-full flex items-center gap-3 px-3.5 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
+            >
+              <LogOut className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Sign Out</span>
+            </button>
+          </div>
         </div>
       </Drawer>
 

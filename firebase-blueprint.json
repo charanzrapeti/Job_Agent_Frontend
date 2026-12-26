@@ -2,14 +2,14 @@
   "entities": {
     "WorkspaceProfile": {
       "title": "WorkspaceProfile",
-      "description": "Minimal owner-only workspace record tracking ownership and sample-seed state (no PII stored).",
+      "description": "Minimal owner-only workspace record tracking ownership, sample-seed state, and linked agent session metadata (no PII stored).",
       "type": "object",
       "properties": {
         "ownerId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "pattern": "^[a-zA-Z0-9_-]+$",
           "description": "Firebase Auth UID of the workspace owner."
         },
         "displayName": {
@@ -25,6 +25,21 @@
         "sampleSeeded": {
           "type": "boolean",
           "description": "Whether initial demo records have been loaded for this workspace."
+        },
+        "agentConnected": {
+          "type": "boolean",
+          "description": "Whether an agent session linked to this same Google account is currently active."
+        },
+        "agentLabel": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Friendly device/browser label for the linked agent session."
+        },
+        "agentLastSeenAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the linked agent last authenticated, or null."
         },
         "createdAt": {
           "type": "string",
@@ -48,7 +63,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "pattern": "^[a-zA-Z0-9_-]+$",
           "description": "Firebase Auth UID of the owner."
         },
         "serialNumber": {
@@ -82,8 +97,14 @@
         "postedDate": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 32,
-          "description": "ISO date string (YYYY-MM-DD) when the listing was posted."
+          "maxLength": 80,
+          "description": "Optional posted date/time text or ISO string, or empty string."
+        },
+        "applicationUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 2048,
+          "description": "External job application URL (http/https), or empty string."
         },
         "description": {
           "type": "string",
@@ -177,7 +198,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "pattern": "^[a-zA-Z0-9_-]+$",
           "description": "Firebase Auth UID of the owner."
         },
         "title": {
@@ -220,7 +241,7 @@
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/WorkspaceProfile" },
-      "description": "Owner-isolated workspace configuration and monotonic serial counter."
+      "description": "Owner-isolated workspace configuration, monotonic serial counter, and linked agent connection metadata."
     },
     "/users/{userId}/jobs/{jobId}": {
       "schema": { "$ref": "#/entities/Job" },

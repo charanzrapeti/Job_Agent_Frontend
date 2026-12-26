@@ -104,6 +104,7 @@ function mapFirestoreJob(id: string, data: Record<string, unknown>): JobRecord {
     location: typeof data.location === 'string' ? data.location : '',
     workMode: typeof data.workMode === 'string' ? data.workMode : '',
     postedDate: typeof data.postedDate === 'string' ? data.postedDate : '',
+    applicationUrl: typeof data.applicationUrl === 'string' ? data.applicationUrl : '',
     description: typeof data.description === 'string' ? data.description : '',
     aiModifications: typeof data.aiModifications === 'string' ? data.aiModifications : '',
     humanInputs: typeof data.humanInputs === 'string' ? data.humanInputs : '',
@@ -158,6 +159,9 @@ export interface AppStoreContextValue {
   cloudError: string | null;
   dataLoading: boolean;
   sampleSeeded: boolean;
+  agentConnected: boolean;
+  agentLabel: string;
+  agentLastSeenAt: string | null;
   role: UserRole;
   jobs: JobRecord[];
   masterDocuments: MasterDocument[];
@@ -165,7 +169,7 @@ export interface AppStoreContextValue {
   signOutAccount: () => Promise<void>;
   enterUserPortal: () => void;
   enterAgentPortal: () => void;
-  exitPortal: () => void;
+  exitPortal: () => Promise<void>;
   createJob: (input: CreateOrUpdateJobInput) => Promise<boolean>;
   updateJob: (id: string, input: CreateOrUpdateJobInput) => Promise<boolean>;
   deleteJob: (id: string) => Promise<boolean>;
@@ -193,6 +197,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [workspaceReady, setWorkspaceReady] = useState(false);
   const [sampleSeeded, setSampleSeeded] = useState(false);
+  const [agentConnected, setAgentConnected] = useState(false);
+  const [agentLabel, setAgentLabel] = useState('Computer Browser Agent');
+  const [agentLastSeenAt, setAgentLastSeenAt] = useState<string | null>(null);
   const [jobsLoaded, setJobsLoaded] = useState(false);
   const [docsLoaded, setDocsLoaded] = useState(false);
   const [role, setRole] = useState<UserRole>(() => loadSessionRole());
@@ -202,6 +209,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const jobsRef = useRef<JobRecord[]>([]);
   const nextSerialRef = useRef<number>(1);
   const simCursorRef = useRef(0);
+  const pendingAgentLinkRef = useRef(false);
 
   jobsRef.current = jobs;
 
@@ -232,6 +240,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         setJobs([]);
         setMasterDocuments([]);
         setSampleSeeded(false);
+        setAgentConnected(false);
+        setAgentLabel('Computer Browser Agent');
+        setAgentLastSeenAt(null);
+        pendingAgentLinkRef.current = false;
         nextSerialRef.current = 1;
         persistSessionRole(null);
         setRole(null);
@@ -246,28 +258,63 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const userDisplayName = user?.displayName ?? '';
 
   useEffect(() => {
-    if (!authReady || !uid || !emailVerified) return;
+    if (!authReady || !user || !uid || !emailVerified) return;
 
     let cancelled = false;
+    const currentUser = user;
     const workspacePath = `users/${uid}`;
     const workspaceRef = doc(db, 'users', uid);
 
     async function ensureWorkspace() {
+      // Ensure Firebase Auth has attached a fresh ID token before the first Firestore call
       try {
-        const snap = await getDoc(workspaceRef);
-        if (cancelled) return;
+        await currentUser.getIdToken();
+      } catch (tokenError) {
+        if (!cancelled) {
+          setCloudError(
+            tokenError instanceof Error
+              ? tokenError.message
+              : 'Unable to refresh authentication token.',
+          );
+        }
+        return;
+      }
+
+      let snap;
+      try {
+        snap = await getDoc(workspaceRef);
+      } catch (error) {
+        if (!cancelled) {
+          try {
+            surfaceWriteError(error, OperationType.GET, workspacePath);
+          } catch {
+            // Structured error already logged and surfaced via cloudError banner
+          }
+        }
+        return;
+      }
+
+      if (cancelled) return;
+
+      try {
         if (!snap.exists()) {
+          const linkingAgentNow = pendingAgentLinkRef.current || loadSessionRole() === 'agent';
           await setDoc(workspaceRef, {
             ownerId: uid,
             displayName: truncate(userDisplayName || 'My Workspace', LIMITS.maxDisplayName),
             nextSerialNumber: 1,
             sampleSeeded: false,
+            agentConnected: linkingAgentNow,
+            agentLabel: 'Computer Browser Agent',
+            agentLastSeenAt: linkingAgentNow ? serverTimestamp() : null,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
+          pendingAgentLinkRef.current = false;
           if (!cancelled) {
             nextSerialRef.current = 1;
             setSampleSeeded(false);
+            setAgentConnected(linkingAgentNow);
           }
         } else {
           const data = snap.data();
@@ -275,6 +322,23 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             nextSerialRef.current = data.nextSerialNumber;
           }
           setSampleSeeded(Boolean(data.sampleSeeded));
+          setAgentConnected(Boolean(data.agentConnected));
+          setAgentLabel(
+            typeof data.agentLabel === 'string' && data.agentLabel.trim()
+              ? data.agentLabel
+              : 'Computer Browser Agent',
+          );
+          setAgentLastSeenAt(timestampToIso(data.agentLastSeenAt));
+
+          if (pendingAgentLinkRef.current || loadSessionRole() === 'agent') {
+            pendingAgentLinkRef.current = false;
+            await updateDoc(workspaceRef, {
+              agentConnected: true,
+              agentLabel: 'Computer Browser Agent',
+              agentLastSeenAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
         if (!cancelled) {
           setWorkspaceReady(true);
@@ -282,7 +346,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         }
       } catch (error) {
         if (!cancelled) {
-          surfaceWriteError(error, OperationType.GET, workspacePath);
+          try {
+            surfaceWriteError(error, OperationType.CREATE, workspacePath);
+          } catch {
+            // Structured error already logged and surfaced via cloudError banner
+          }
         }
       }
     }
@@ -291,7 +359,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [authReady, uid, emailVerified, userDisplayName, surfaceWriteError]);
+  }, [authReady, user, uid, emailVerified, userDisplayName, surfaceWriteError]);
 
   // 3. Live Firestore onSnapshot subscriptions (bounded, owner-scoped, gated on authReady + workspaceReady)
   useEffect(() => {
@@ -347,9 +415,33 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       },
     );
 
+    const workspaceDocRef = doc(db, 'users', uid);
+    const unsubWorkspace = onSnapshot(
+      workspaceDocRef,
+      (snapshot) => {
+        if (!snapshot.exists()) return;
+        const data = snapshot.data();
+        if (typeof data.nextSerialNumber === 'number' && data.nextSerialNumber > nextSerialRef.current) {
+          nextSerialRef.current = data.nextSerialNumber;
+        }
+        setSampleSeeded(Boolean(data.sampleSeeded));
+        setAgentConnected(Boolean(data.agentConnected));
+        setAgentLabel(
+          typeof data.agentLabel === 'string' && data.agentLabel.trim()
+            ? data.agentLabel
+            : 'Computer Browser Agent',
+        );
+        setAgentLastSeenAt(timestampToIso(data.agentLastSeenAt));
+      },
+      (error) => {
+        surfaceWriteError(error, OperationType.GET, `users/${uid}`);
+      },
+    );
+
     return () => {
       unsubJobs();
       unsubDocs();
+      unsubWorkspace();
     };
   }, [authReady, uid, emailVerified, workspaceReady, surfaceWriteError]);
 
@@ -368,10 +460,22 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signOutAccount = useCallback(async () => {
+    const activeUid = auth.currentUser?.uid ?? null;
+    if (role === 'agent' && activeUid) {
+      try {
+        await updateDoc(doc(db, 'users', activeUid), {
+          agentConnected: false,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Proceed with sign-out even if status update fails
+      }
+    }
+    pendingAgentLinkRef.current = false;
     persistSessionRole(null);
     setRole(null);
     await signOut(auth);
-  }, []);
+  }, [role]);
 
   const enterUserPortal = useCallback(() => {
     persistSessionRole('user');
@@ -379,14 +483,44 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const enterAgentPortal = useCallback(() => {
+    const activeUid = auth.currentUser?.uid ?? uid;
+    if (!activeUid) return;
+    pendingAgentLinkRef.current = true;
     persistSessionRole('agent');
     setRole('agent');
-  }, []);
+    if (workspaceReady && activeUid === uid) {
+      pendingAgentLinkRef.current = false;
+      void updateDoc(doc(db, 'users', activeUid), {
+        agentConnected: true,
+        agentLabel: 'Computer Browser Agent',
+        agentLastSeenAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }).catch((error) => {
+        try {
+          surfaceWriteError(error, OperationType.UPDATE, `users/${activeUid}`);
+        } catch {
+          // Logged and surfaced via cloudError banner
+        }
+      });
+    }
+  }, [uid, workspaceReady, surfaceWriteError]);
 
-  const exitPortal = useCallback(() => {
+  const exitPortal = useCallback(async () => {
+    const activeUid = auth.currentUser?.uid ?? null;
+    if (role === 'agent' && activeUid) {
+      try {
+        await updateDoc(doc(db, 'users', activeUid), {
+          agentConnected: false,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Proceed with exiting portal even if status update fails
+      }
+    }
+    pendingAgentLinkRef.current = false;
     persistSessionRole(null);
     setRole(null);
-  }, []);
+  }, [role]);
 
   const createJob = useCallback(
     async (input: CreateOrUpdateJobInput): Promise<boolean> => {
@@ -411,7 +545,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           company: sanitized.company,
           location: sanitized.location,
           workMode: sanitized.workMode,
-          postedDate: new Date().toISOString().slice(0, 10),
+          postedDate: sanitized.postedDate,
+          applicationUrl: sanitized.applicationUrl,
           description: sanitized.description,
           aiModifications: sanitized.aiModifications,
           humanInputs: '',
@@ -456,6 +591,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           company: sanitized.company,
           location: sanitized.location,
           workMode: sanitized.workMode,
+          postedDate: sanitized.postedDate,
+          applicationUrl: sanitized.applicationUrl,
           description: sanitized.description,
           aiModifications: sanitized.aiModifications,
           documents: sanitized.documents,
@@ -736,6 +873,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           location: truncate(job.location, LIMITS.maxLocation),
           workMode: truncate(job.workMode, LIMITS.maxWorkMode),
           postedDate: truncate(job.postedDate, LIMITS.maxPostedDate),
+          applicationUrl: normalizeSafeUrl(job.applicationUrl),
           description: truncate(job.description, LIMITS.maxDescription),
           aiModifications: truncate(job.aiModifications, LIMITS.maxAiModifications),
           humanInputs: truncate(job.humanInputs, LIMITS.maxHumanInputs),
@@ -793,6 +931,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       cloudError,
       dataLoading,
       sampleSeeded,
+      agentConnected,
+      agentLabel,
+      agentLastSeenAt,
       role,
       jobs,
       masterDocuments,
@@ -825,6 +966,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       cloudError,
       dataLoading,
       sampleSeeded,
+      agentConnected,
+      agentLabel,
+      agentLastSeenAt,
       role,
       jobs,
       masterDocuments,

@@ -38,6 +38,26 @@ export function formatShortDate(iso: string | null): string {
   }).format(date);
 }
 
+export function formatPostedDateTime(raw: string | null): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return '';
+  if (/^\d{4}-\d{2}-\d{2}T/.test(trimmed)) {
+    const formatted = formatTimestamp(trimmed);
+    return formatted === '—' ? trimmed : formatted;
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const formatted = formatShortDate(trimmed);
+    return formatted === '—' ? trimmed : formatted;
+  }
+  return trimmed;
+}
+
+export function formatPostedLabel(raw: string | null): string {
+  const value = formatPostedDateTime(raw);
+  if (!value) return '';
+  return /^posted\b/i.test(value) ? value : `Posted ${value}`;
+}
+
 const QUEUE_META: Record<
   QueueStatus,
   { label: string; colorClass: string; Icon: typeof Clock3; hint: string }

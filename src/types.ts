@@ -38,6 +38,7 @@ export interface JobRecord {
   location: string;
   workMode: string;
   postedDate: string;
+  applicationUrl: string;
   description: string;
   aiModifications: string;
   humanInputs: string;
@@ -75,6 +76,8 @@ export interface CreateOrUpdateJobInput {
   company?: string;
   location?: string;
   workMode?: string;
+  postedDate?: string;
+  applicationUrl?: string;
   description: string;
   aiModifications: string;
   documents: JobDocumentInput[];

@@ -36,6 +36,7 @@ import type {
   UpdateStatus,
 } from '../types';
 import {
+  formatPostedLabel,
   formatSerial,
   formatTimestamp,
   QueueStatusText,
@@ -67,6 +68,7 @@ const EMPTY_CREATE_DOCUMENTS: JobDocumentInput[] = [
 
 export function AgentPortal() {
   const {
+    user,
     jobs,
     dataLoading,
     cloudError,
@@ -147,6 +149,8 @@ export function AgentPortal() {
       company: job.company,
       location: job.location,
       workMode: job.workMode,
+      postedDate: job.postedDate || '',
+      applicationUrl: job.applicationUrl || '',
       description: job.description,
       aiModifications: job.aiModifications,
       documents:
@@ -544,7 +548,7 @@ export function AgentPortal() {
         <Button
           type="text"
           icon={<ArrowLeftRight className="h-4 w-4 text-slate-500" aria-hidden="true" />}
-          onClick={exitPortal}
+          onClick={() => void exitPortal()}
           className="h-9 px-3 text-slate-600 hover:!text-slate-900 whitespace-nowrap shrink-0"
         >
           Switch Portal
@@ -630,6 +634,40 @@ export function AgentPortal() {
                     rules={[{ max: LIMITS.maxWorkMode }]}
                   >
                     <Input maxLength={LIMITS.maxWorkMode} placeholder="e.g. Hybrid / Remote" />
+                  </Form.Item>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <Form.Item
+                    label={
+                      <span className="text-sm font-semibold text-slate-800">
+                        Job Application URL
+                      </span>
+                    }
+                    name="applicationUrl"
+                    rules={[{ max: LIMITS.maxUrl, message: `Max ${LIMITS.maxUrl} characters` }]}
+                  >
+                    <Input
+                      maxLength={LIMITS.maxUrl}
+                      placeholder="https://company.com/careers/job-id"
+                    />
+                  </Form.Item>
+
+                  <Form.Item
+                    label={
+                      <span className="text-sm font-semibold text-slate-800">
+                        Posted Date &amp; Time
+                      </span>
+                    }
+                    name="postedDate"
+                    rules={[
+                      { max: LIMITS.maxPostedDate, message: `Max ${LIMITS.maxPostedDate} characters` },
+                    ]}
+                  >
+                    <Input
+                      maxLength={LIMITS.maxPostedDate}
+                      placeholder="Optional, e.g. 26 Dec 2026, 14:30 CET"
+                    />
                   </Form.Item>
                 </div>
 
@@ -823,9 +861,35 @@ export function AgentPortal() {
                 <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 m-0 leading-tight">
                   {processingJob.title}
                 </h1>
-                <p className="text-sm text-slate-500 m-0">
-                  {processingJob.company} · {processingJob.location} · {processingJob.workMode}
-                </p>
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-slate-500">
+                  <span>{processingJob.company}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{processingJob.location}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{processingJob.workMode}</span>
+                  {formatPostedLabel(processingJob.postedDate) && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono-num text-xs font-medium text-indigo-600">
+                        {formatPostedLabel(processingJob.postedDate)}
+                      </span>
+                    </>
+                  )}
+                </div>
+                {processingJob.applicationUrl && (
+                  <div className="pt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+                    <span className="text-slate-500 shrink-0">Application Link:</span>
+                    <a
+                      href={processingJob.applicationUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 text-indigo-600 hover:text-indigo-800 hover:underline font-medium break-all"
+                    >
+                      <span>{processingJob.applicationUrl}</span>
+                      <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    </a>
+                  </div>
+                )}
               </section>
 
               <section className="bg-indigo-50/45 border border-indigo-200/80 rounded-lg p-5 space-y-2">
@@ -1086,6 +1150,10 @@ export function AgentPortal() {
               <h1 className="font-display text-2xl font-semibold tracking-tight text-slate-900 m-0">
                 Agent Workspace
               </h1>
+              <p className="text-xs text-slate-500 mt-1 mb-0">
+                Linked to {user?.displayName || user?.email || 'your Google account'} · Synced live
+                with User web &amp; Android
+              </p>
             </div>
 
             <Tabs
