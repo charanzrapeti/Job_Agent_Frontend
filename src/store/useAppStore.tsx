@@ -47,7 +47,9 @@ import {
   SIMULATED_UPDATE_POOL,
 } from './seedData';
 import type {
+  CreateIssueInput,
   CreateOrUpdateJobInput,
+  IssueRecord,
   JobDocumentInput,
   JobRecord,
   MasterDocument,
@@ -147,6 +149,26 @@ function mapFirestoreMasterDoc(id: string, data: Record<string, unknown>): Maste
   };
 }
 
+function mapFirestoreIssue(id: string, data: Record<string, unknown>): IssueRecord {
+  const status =
+    data.status === 'replied' || data.status === 'resolved' ? data.status : 'open';
+  return {
+    id,
+    serialNumber: typeof data.serialNumber === 'number' ? data.serialNumber : 1,
+    jobId: typeof data.jobId === 'string' ? data.jobId : '',
+    jobSerialNumber: typeof data.jobSerialNumber === 'number' ? data.jobSerialNumber : 1,
+    jobTitle: typeof data.jobTitle === 'string' ? data.jobTitle : 'Untitled Job',
+    company: typeof data.company === 'string' ? data.company : '',
+    message: typeof data.message === 'string' ? data.message : '',
+    userReply: typeof data.userReply === 'string' ? data.userReply : '',
+    status,
+    repliedAt: timestampToIso(data.repliedAt),
+    resolvedAt: timestampToIso(data.resolvedAt),
+    createdAt: timestampToIso(data.createdAt) || new Date().toISOString(),
+    updatedAt: timestampToIso(data.updatedAt) || new Date().toISOString(),
+  };
+}
+
 function makeSafeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
   return `${prefix}-${Date.now()}-${rand}`.replace(/[^a-zA-Z0-9_-]/g, '');
@@ -165,6 +187,7 @@ export interface AppStoreContextValue {
   role: UserRole;
   jobs: JobRecord[];
   masterDocuments: MasterDocument[];
+  issues: IssueRecord[];
   signInWithGoogle: () => Promise<boolean>;
   signOutAccount: () => Promise<void>;
   enterUserPortal: () => void;
@@ -185,6 +208,10 @@ export interface AppStoreContextValue {
   addMasterDoc: (doc: Omit<MasterDocument, 'id' | 'updatedAt'>) => Promise<boolean>;
   updateMasterDoc: (id: string, doc: Omit<MasterDocument, 'id' | 'updatedAt'>) => Promise<boolean>;
   deleteMasterDoc: (id: string) => Promise<boolean>;
+  createIssue: (input: CreateIssueInput) => Promise<boolean>;
+  replyToIssue: (id: string, userReply: string) => Promise<boolean>;
+  setIssueStatus: (id: string, status: 'open' | 'resolved') => Promise<boolean>;
+  deleteIssue: (id: string) => Promise<boolean>;
   loadSampleData: () => Promise<boolean>;
 }
 
@@ -202,16 +229,20 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const [agentLastSeenAt, setAgentLastSeenAt] = useState<string | null>(null);
   const [jobsLoaded, setJobsLoaded] = useState(false);
   const [docsLoaded, setDocsLoaded] = useState(false);
+  const [issuesLoaded, setIssuesLoaded] = useState(false);
   const [role, setRole] = useState<UserRole>(() => loadSessionRole());
   const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [masterDocuments, setMasterDocuments] = useState<MasterDocument[]>([]);
+  const [issues, setIssues] = useState<IssueRecord[]>([]);
 
   const jobsRef = useRef<JobRecord[]>([]);
+  const issuesRef = useRef<IssueRecord[]>([]);
   const nextSerialRef = useRef<number>(1);
   const simCursorRef = useRef(0);
   const pendingAgentLinkRef = useRef(false);
 
   jobsRef.current = jobs;
+  issuesRef.current = issues;
 
   const surfaceWriteError = useCallback(
     (error: unknown, operation: OperationType, path: string): false => {
@@ -237,8 +268,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         setWorkspaceReady(false);
         setJobsLoaded(false);
         setDocsLoaded(false);
+        setIssuesLoaded(false);
         setJobs([]);
         setMasterDocuments([]);
+        setIssues([]);
         setSampleSeeded(false);
         setAgentConnected(false);
         setAgentLabel('Computer Browser Agent');
@@ -318,9 +351,6 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           }
         } else {
           const data = snap.data();
-          if (typeof data.nextSerialNumber === 'number') {
-            nextSerialRef.current = data.nextSerialNumber;
-          }
           setSampleSeeded(Boolean(data.sampleSeeded));
           setAgentConnected(Boolean(data.agentConnected));
           setAgentLabel(
@@ -379,9 +409,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           mapFirestoreJob(d.id, d.data() as Record<string, unknown>),
         );
         const maxSerial = nextJobs.reduce((max, j) => Math.max(max, j.serialNumber), 0);
-        if (maxSerial + 1 > nextSerialRef.current) {
-          nextSerialRef.current = maxSerial + 1;
-        }
+        nextSerialRef.current = Math.min(maxSerial + 1, LIMITS.maxSerialNumber);
         setJobs(nextJobs);
         setJobsLoaded(true);
         setCloudError(null);
@@ -421,9 +449,6 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       (snapshot) => {
         if (!snapshot.exists()) return;
         const data = snapshot.data();
-        if (typeof data.nextSerialNumber === 'number' && data.nextSerialNumber > nextSerialRef.current) {
-          nextSerialRef.current = data.nextSerialNumber;
-        }
         setSampleSeeded(Boolean(data.sampleSeeded));
         setAgentConnected(Boolean(data.agentConnected));
         setAgentLabel(
@@ -438,9 +463,33 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       },
     );
 
+    const issuesPath = `users/${uid}/issues`;
+    const issuesQuery = query(
+      collection(db, 'users', uid, 'issues'),
+      where('ownerId', '==', uid),
+      limit(100),
+    );
+
+    const unsubIssues = onSnapshot(
+      issuesQuery,
+      (snapshot) => {
+        const nextIssues = snapshot.docs
+          .map((d) => mapFirestoreIssue(d.id, d.data() as Record<string, unknown>))
+          .sort((a, b) => b.serialNumber - a.serialNumber);
+        setIssues(nextIssues);
+        setIssuesLoaded(true);
+        setCloudError(null);
+      },
+      (error) => {
+        setIssuesLoaded(true);
+        surfaceWriteError(error, OperationType.LIST, issuesPath);
+      },
+    );
+
     return () => {
       unsubJobs();
       unsubDocs();
+      unsubIssues();
       unsubWorkspace();
     };
   }, [authReady, uid, emailVerified, workspaceReady, surfaceWriteError]);
@@ -529,11 +578,12 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       if (!sanitized.title) return false;
 
       const jobId = makeSafeId('job');
-      const nextSerial = Math.max(
-        nextSerialRef.current,
-        jobsRef.current.reduce((max, j) => Math.max(max, j.serialNumber), 0) + 1,
+      const maxExistingSerial = jobsRef.current.reduce(
+        (max, j) => Math.max(max, j.serialNumber),
+        0,
       );
-      nextSerialRef.current = nextSerial + 1;
+      const nextSerial = Math.min(maxExistingSerial + 1, LIMITS.maxSerialNumber);
+      nextSerialRef.current = Math.min(nextSerial + 1, LIMITS.maxSerialNumber);
 
       const path = `users/${uid}/jobs/${jobId}`;
       try {
@@ -610,8 +660,54 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     async (id: string): Promise<boolean> => {
       if (!uid) return false;
       const path = `users/${uid}/jobs/${id}`;
+      const remaining = jobsRef.current
+        .filter((j) => j.id !== id)
+        .sort((a, b) => {
+          if (a.serialNumber !== b.serialNumber) {
+            return a.serialNumber - b.serialNumber;
+          }
+          const timeDiff = Date.parse(a.createdAt) - Date.parse(b.createdAt);
+          if (Number.isFinite(timeDiff) && timeDiff !== 0) {
+            return timeDiff;
+          }
+          return a.id.localeCompare(b.id);
+        });
+      const nextSerial = Math.min(Math.max(1, remaining.length + 1), LIMITS.maxSerialNumber);
       try {
-        await deleteDoc(doc(db, 'users', uid, 'jobs', id));
+        const batch = writeBatch(db);
+        const now = serverTimestamp();
+        batch.delete(doc(db, 'users', uid, 'jobs', id));
+
+        const renumberedMap = new Map<string, number>();
+        remaining.forEach((job, idx) => {
+          const targetSerial = idx + 1;
+          if (job.serialNumber !== targetSerial) {
+            renumberedMap.set(job.id, targetSerial);
+            batch.update(doc(db, 'users', uid, 'jobs', job.id), {
+              serialNumber: targetSerial,
+              updatedAt: now,
+            });
+          }
+        });
+
+        if (renumberedMap.size > 0) {
+          issuesRef.current.forEach((issue) => {
+            const nextJobSerial = renumberedMap.get(issue.jobId);
+            if (nextJobSerial !== undefined && issue.jobSerialNumber !== nextJobSerial) {
+              batch.update(doc(db, 'users', uid, 'issues', issue.id), {
+                jobSerialNumber: nextJobSerial,
+                updatedAt: now,
+              });
+            }
+          });
+        }
+
+        batch.update(doc(db, 'users', uid), {
+          nextSerialNumber: nextSerial,
+          updatedAt: now,
+        });
+        await batch.commit();
+        nextSerialRef.current = nextSerial;
         return true;
       } catch (error) {
         return surfaceWriteError(error, OperationType.DELETE, path);
@@ -859,6 +955,95 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     [uid, surfaceWriteError],
   );
 
+  const createIssue = useCallback(
+    async (input: CreateIssueInput): Promise<boolean> => {
+      if (!uid) return false;
+      const targetJob = jobsRef.current.find((j) => j.id === input.jobId);
+      const message = truncate(input.message, LIMITS.maxIssueMessage);
+      if (!targetJob || !message) return false;
+
+      const maxSerial = issuesRef.current.reduce((max, i) => Math.max(max, i.serialNumber), 0);
+      const nextIssueSerial = Math.min(maxSerial + 1, LIMITS.maxSerialNumber);
+      const issueId = makeSafeId('iss');
+      const path = `users/${uid}/issues/${issueId}`;
+
+      try {
+        await setDoc(doc(db, 'users', uid, 'issues', issueId), {
+          ownerId: uid,
+          serialNumber: nextIssueSerial,
+          jobId: targetJob.id,
+          jobSerialNumber: Math.min(Math.max(1, targetJob.serialNumber), LIMITS.maxSerialNumber),
+          jobTitle: truncate(targetJob.title, LIMITS.maxTitle) || 'Untitled Job',
+          company: truncate(targetJob.company, LIMITS.maxCompany),
+          message,
+          userReply: '',
+          status: 'open',
+          repliedAt: null,
+          resolvedAt: null,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.CREATE, path);
+      }
+    },
+    [uid, surfaceWriteError],
+  );
+
+  const replyToIssue = useCallback(
+    async (id: string, userReply: string): Promise<boolean> => {
+      if (!uid) return false;
+      const safeReply = truncate(userReply, LIMITS.maxIssueReply);
+      if (!safeReply) return false;
+      const path = `users/${uid}/issues/${id}`;
+      try {
+        await updateDoc(doc(db, 'users', uid, 'issues', id), {
+          userReply: safeReply,
+          status: 'replied',
+          repliedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.UPDATE, path);
+      }
+    },
+    [uid, surfaceWriteError],
+  );
+
+  const setIssueStatus = useCallback(
+    async (id: string, status: 'open' | 'resolved'): Promise<boolean> => {
+      if (!uid) return false;
+      const path = `users/${uid}/issues/${id}`;
+      try {
+        await updateDoc(doc(db, 'users', uid, 'issues', id), {
+          status,
+          resolvedAt: status === 'resolved' ? serverTimestamp() : null,
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.UPDATE, path);
+      }
+    },
+    [uid, surfaceWriteError],
+  );
+
+  const deleteIssue = useCallback(
+    async (id: string): Promise<boolean> => {
+      if (!uid) return false;
+      const path = `users/${uid}/issues/${id}`;
+      try {
+        await deleteDoc(doc(db, 'users', uid, 'issues', id));
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.DELETE, path);
+      }
+    },
+    [uid, surfaceWriteError],
+  );
+
   // Explicit one-time sample loader (never runs automatically on empty snapshots; <= 10 docs total)
   const loadSampleData = useCallback(async (): Promise<boolean> => {
     if (!uid) return false;
@@ -921,7 +1106,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     }
   }, [uid, surfaceWriteError]);
 
-  const dataLoading = Boolean(user && emailVerified && (!workspaceReady || !jobsLoaded || !docsLoaded));
+  const dataLoading = Boolean(
+    user && emailVerified && (!workspaceReady || !jobsLoaded || !docsLoaded || !issuesLoaded),
+  );
 
   const value = useMemo<AppStoreContextValue>(
     () => ({
@@ -937,6 +1124,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       role,
       jobs,
       masterDocuments,
+      issues,
       signInWithGoogle,
       signOutAccount,
       enterUserPortal,
@@ -957,6 +1145,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       addMasterDoc,
       updateMasterDoc,
       deleteMasterDoc,
+      createIssue,
+      replyToIssue,
+      setIssueStatus,
+      deleteIssue,
       loadSampleData,
     }),
     [
@@ -972,6 +1164,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       role,
       jobs,
       masterDocuments,
+      issues,
       signInWithGoogle,
       signOutAccount,
       enterUserPortal,
@@ -992,6 +1185,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       addMasterDoc,
       updateMasterDoc,
       deleteMasterDoc,
+      createIssue,
+      replyToIssue,
+      setIssueStatus,
+      deleteIssue,
       loadSampleData,
     ],
   );

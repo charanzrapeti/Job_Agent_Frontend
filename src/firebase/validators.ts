@@ -13,7 +13,7 @@ export const LIMITS = {
   maxCompany: 160,
   maxLocation: 160,
   maxWorkMode: 80,
-  maxPostedDate: 80,
+  maxPostedDate: 10,
   maxDescription: 20000,
   maxAiModifications: 10000,
   maxHumanInputs: 10000,
@@ -22,6 +22,8 @@ export const LIMITS = {
   maxUrl: 2048,
   maxUpdateHeadline: 240,
   maxUpdateSummary: 2000,
+  maxIssueMessage: 5000,
+  maxIssueReply: 5000,
   maxSerialNumber: 1000000,
 } as const;
 
@@ -36,6 +38,16 @@ export function normalizeSafeUrl(raw: string | undefined): string {
   if (withScheme.length > LIMITS.maxUrl) return '';
   if (!/^https?:\/\/.+/i.test(withScheme)) return '';
   return withScheme;
+}
+
+export function normalizePostedDate(raw: string | undefined): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return '';
+  const isoMatch = /^(\d{4}-\d{2}-\d{2})(?:$|[T\s])/.exec(trimmed);
+  if (isoMatch) {
+    return isoMatch[1];
+  }
+  return '';
 }
 
 export function normalizeCategory(raw: string | undefined): DocumentCategory {
@@ -76,7 +88,7 @@ export function sanitizeJobPayload(input: CreateOrUpdateJobInput) {
     company: truncate(input.company, LIMITS.maxCompany) || 'Independent Opportunity',
     location: truncate(input.location, LIMITS.maxLocation) || 'Remote',
     workMode: truncate(input.workMode, LIMITS.maxWorkMode) || 'Flexible',
-    postedDate: truncate(input.postedDate, LIMITS.maxPostedDate),
+    postedDate: normalizePostedDate(input.postedDate),
     applicationUrl: normalizeSafeUrl(input.applicationUrl),
     description: truncate(input.description, LIMITS.maxDescription),
     aiModifications: truncate(input.aiModifications, LIMITS.maxAiModifications),

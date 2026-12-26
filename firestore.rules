@@ -36,6 +36,10 @@ service cloud.firestore {
       return url is string && url.size() >= 1 && url.size() <= 2048 && url.matches('^https?://.+');
     }
 
+    function isValidPostedDate(val) {
+      return val is string && (val == '' || val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'));
+    }
+
     // ===== Validation Blueprints (mirror firebase-blueprint.json verbatim) =====
     function isValidWorkspace(data, userId) {
       return data.keys().hasAll([
@@ -185,6 +189,52 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidIssue(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'serialNumber',
+          'jobId',
+          'jobSerialNumber',
+          'jobTitle',
+          'company',
+          'message',
+          'userReply',
+          'status',
+          'repliedAt',
+          'resolvedAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'serialNumber',
+          'jobId',
+          'jobSerialNumber',
+          'jobTitle',
+          'company',
+          'message',
+          'userReply',
+          'status',
+          'repliedAt',
+          'resolvedAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId) &&
+        data.serialNumber is int && data.serialNumber >= 1 && data.serialNumber <= 1000000 &&
+        data.jobId is string && isValidId(data.jobId) &&
+        data.jobSerialNumber is int && data.jobSerialNumber >= 1 && data.jobSerialNumber <= 1000000 &&
+        data.jobTitle is string && data.jobTitle.size() >= 1 && data.jobTitle.size() <= 200 &&
+        data.company is string && data.company.size() <= 160 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 5000 &&
+        data.userReply is string && data.userReply.size() <= 5000 &&
+        data.status in ['open', 'replied', 'resolved'] &&
+        (data.repliedAt == null || data.repliedAt is timestamp) &&
+        (data.resolvedAt == null || data.resolvedAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // ===== /users/{userId} Workspace Profile =====
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
@@ -224,6 +274,7 @@ service cloud.firestore {
           isValidId(userId) &&
           isValidId(jobId) &&
           isValidJob(incoming(), userId) &&
+          isValidPostedDate(incoming().postedDate) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
           exists(/databases/$(database)/documents/users/$(userId));
@@ -237,6 +288,7 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().createdByAgent == existing().createdByAgent &&
           incoming().updatedAt == request.time &&
+          (incoming().postedDate == existing().postedDate || isValidPostedDate(incoming().postedDate)) &&
           (
             // Action: Edit full job details & documents (Agent)
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -263,6 +315,8 @@ service cloud.firestore {
             ) ||
             // Action: Update job documents during processing (Agent)
             incoming().diff(existing()).affectedKeys().hasOnly(['documents', 'updatedAt']) ||
+            // Action: Renumber job serialNumber (Agent)
+            incoming().diff(existing()).affectedKeys().hasOnly(['serialNumber', 'updatedAt']) ||
             // Action: Push email/status update or mark update read (Agent / User)
             (
               (
@@ -308,6 +362,69 @@ service cloud.firestore {
         allow delete: if isOwner(userId) &&
           isValidId(userId) &&
           isValidId(docId) &&
+          existing().ownerId == request.auth.uid;
+      }
+
+      // ===== /users/{userId}/issues/{issueId} =====
+      match /issues/{issueId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(issueId) && (resource == null || existing().ownerId == request.auth.uid);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(issueId) &&
+          isValidIssue(incoming(), userId) &&
+          incoming().status == 'open' &&
+          incoming().userReply == '' &&
+          incoming().repliedAt == null &&
+          incoming().resolvedAt == null &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(issueId) &&
+          isValidIssue(incoming(), userId) &&
+          existing().ownerId == request.auth.uid &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Action: User forwards or updates reply to Agent
+            (
+              incoming().status == 'replied' &&
+              incoming().userReply.size() >= 1 &&
+              incoming().repliedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'userReply', 'status', 'repliedAt', 'updatedAt'
+              ])
+            ) ||
+            // Action: Agent resolves issue
+            (
+              incoming().status == 'resolved' &&
+              incoming().resolvedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'resolvedAt', 'updatedAt'
+              ])
+            ) ||
+            // Action: Agent reopens issue
+            (
+              incoming().status == 'open' &&
+              incoming().resolvedAt == null &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'resolvedAt', 'updatedAt'
+              ])
+            ) ||
+            // Action: Sync denormalized jobSerialNumber when jobs are renumbered on delete
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'jobSerialNumber', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(issueId) &&
           existing().ownerId == request.auth.uid;
       }
     }

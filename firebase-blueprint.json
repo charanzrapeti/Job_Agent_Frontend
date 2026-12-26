@@ -97,8 +97,9 @@
         "postedDate": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 80,
-          "description": "Optional posted date/time text or ISO string, or empty string."
+          "maxLength": 10,
+          "pattern": "^(|\\d{4}-\\d{2}-\\d{2})$",
+          "description": "Optional ISO date string (YYYY-MM-DD) for chronological sorting/filtering, displayed as DD/MM/YY, or empty string."
         },
         "applicationUrl": {
           "type": "string",
@@ -236,6 +237,99 @@
         }
       },
       "required": ["ownerId", "title", "category", "overleafUrl", "description", "createdAt", "updatedAt"]
+    },
+    "Issue": {
+      "title": "Issue",
+      "description": "An issue reported by the Agent for a specific job, with a human reply forwarded back by the User.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "serialNumber": {
+          "type": "integer",
+          "description": "Sequential issue number for display."
+        },
+        "jobId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "description": "Document ID of the related job."
+        },
+        "jobSerialNumber": {
+          "type": "integer",
+          "description": "Denormalized serial number of the related job."
+        },
+        "jobTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Denormalized title of the related job."
+        },
+        "company": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160,
+          "description": "Denormalized company name of the related job."
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "description": "Issue description written by the agent."
+        },
+        "userReply": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 5000,
+          "description": "Human input reply forwarded by the user to the agent."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "replied", "resolved"],
+          "description": "Issue resolution state."
+        },
+        "repliedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when user forwarded their reply, or null."
+        },
+        "resolvedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when agent marked the issue resolved, or null."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "serialNumber",
+        "jobId",
+        "jobSerialNumber",
+        "jobTitle",
+        "company",
+        "message",
+        "userReply",
+        "status",
+        "repliedAt",
+        "resolvedAt",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -250,6 +344,10 @@
     "/users/{userId}/masterDocuments/{docId}": {
       "schema": { "$ref": "#/entities/MasterDocument" },
       "description": "Owner-isolated master Overleaf CV, motivation letter, and supporting templates."
+    },
+    "/users/{userId}/issues/{issueId}": {
+      "schema": { "$ref": "#/entities/Issue" },
+      "description": "Owner-isolated issues raised by the Agent for specific jobs, synced in real time with the User web and Android apps."
     }
   }
 }

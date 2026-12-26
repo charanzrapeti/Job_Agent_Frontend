@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   App,
@@ -15,6 +15,7 @@ import {
 } from 'antd';
 import type { TableColumnsType } from 'antd';
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowLeftRight,
   Database,
@@ -26,10 +27,13 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { DOCUMENT_CATEGORY_LABELS, DOCUMENT_CATEGORY_OPTIONS } from '../store/seedData';
-import { LIMITS } from '../firebase/validators';
+import { LIMITS, normalizePostedDate } from '../firebase/validators';
 import type {
   AgentTab,
+  CreateIssueInput,
   CreateOrUpdateJobInput,
+  IssueRecord,
+  IssueStatus,
   JobDocumentInput,
   JobRecord,
   QueueStatus,
@@ -39,9 +43,11 @@ import {
   formatPostedLabel,
   formatSerial,
   formatTimestamp,
+  IssueStatusText,
   QueueStatusText,
   UpdateStatusText,
 } from './StatusIndicator';
+import { IssueDetailView } from './IssueDetailView';
 
 const { TextArea } = Input;
 
@@ -49,7 +55,9 @@ type AgentSubView =
   | { mode: 'list' }
   | { mode: 'create' }
   | { mode: 'edit'; jobId: string }
-  | { mode: 'process'; jobId: string };
+  | { mode: 'process'; jobId: string }
+  | { mode: 'create-issue'; presetJobId?: string }
+  | { mode: 'issue'; issueId: string };
 
 const EMPTY_CREATE_DOCUMENTS: JobDocumentInput[] = [
   {
@@ -70,6 +78,7 @@ export function AgentPortal() {
   const {
     user,
     jobs,
+    issues,
     dataLoading,
     cloudError,
     sampleSeeded,
@@ -80,23 +89,29 @@ export function AgentPortal() {
     updateJobDocuments,
     setQueueStatus,
     pushJobUpdate,
+    createIssue,
+    setIssueStatus,
+    deleteIssue,
     loadSampleData,
   } = useAppStore();
-  const { message } = App.useApp();
+  const { message, notification } = App.useApp();
 
   const [activeTab, setActiveTab] = useState<AgentTab>('assigned');
   const [subView, setSubView] = useState<AgentSubView>({ mode: 'list' });
   const [savingJob, setSavingJob] = useState(false);
   const [savingDocs, setSavingDocs] = useState(false);
   const [sendingUpdate, setSendingUpdate] = useState(false);
+  const [submittingIssue, setSubmittingIssue] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [jobForm] = Form.useForm<CreateOrUpdateJobInput>();
+  const [issueForm] = Form.useForm<CreateIssueInput>();
   const [updateForm] = Form.useForm<{
     status: Exclude<UpdateStatus, 'waiting'>;
     headline: string;
     summary: string;
   }>();
   const [processDocs, setProcessDocs] = useState<JobDocumentInput[]>([]);
+  const seenReplyTimestamps = useRef<Record<string, string | null> | null>(null);
 
   useEffect(() => {
     if (
@@ -108,6 +123,44 @@ export function AgentPortal() {
       message.info('This job was rejected or deleted from Firestore.');
     }
   }, [dataLoading, jobs, subView, message]);
+
+  useEffect(() => {
+    if (
+      !dataLoading &&
+      subView.mode === 'issue' &&
+      !issues.some((i) => i.id === subView.issueId)
+    ) {
+      setSubView({ mode: 'list' });
+      message.info('This issue was deleted from Firestore.');
+    }
+  }, [dataLoading, issues, subView, message]);
+
+  useEffect(() => {
+    if (dataLoading) return;
+    if (seenReplyTimestamps.current === null) {
+      const initial: Record<string, string | null> = {};
+      for (const iss of issues) initial[iss.id] = iss.repliedAt;
+      seenReplyTimestamps.current = initial;
+      return;
+    }
+    const prevMap = seenReplyTimestamps.current;
+    for (const iss of issues) {
+      const prevTs = prevMap[iss.id];
+      if (iss.status === 'replied' && iss.repliedAt && iss.repliedAt !== prevTs) {
+        notification.info({
+          title: `User replied to Issue #${formatSerial(iss.serialNumber)}`,
+          description: `Job #${formatSerial(iss.jobSerialNumber)} — ${iss.jobTitle}`,
+          placement: 'topRight',
+          duration: 6,
+          onClick: () => {
+            setActiveTab('issues');
+            setSubView({ mode: 'issue', issueId: iss.id });
+          },
+        });
+      }
+      prevMap[iss.id] = iss.repliedAt;
+    }
+  }, [dataLoading, issues, notification]);
 
   const assignedJobs = useMemo(
     () => [...jobs].sort((a, b) => b.serialNumber - a.serialNumber),
@@ -135,6 +188,30 @@ export function AgentPortal() {
     [pendingActionJobs],
   );
 
+  const unresolvedIssuesCount = useMemo(
+    () => issues.filter((i) => i.status !== 'resolved').length,
+    [issues],
+  );
+
+  const sortedIssues = useMemo(() => {
+    const rank: Record<IssueStatus, number> = { replied: 0, open: 1, resolved: 2 };
+    return [...issues].sort((a, b) => {
+      if (rank[a.status] !== rank[b.status]) return rank[a.status] - rank[b.status];
+      return b.serialNumber - a.serialNumber;
+    });
+  }, [issues]);
+
+  const issueJobOptions = useMemo(() => {
+    const ordered = [...jobs].sort((a, b) => {
+      if (a.stage !== b.stage) return a.stage === 'queued' ? -1 : 1;
+      return a.serialNumber - b.serialNumber;
+    });
+    return ordered.map((j) => ({
+      value: j.id,
+      label: `#${formatSerial(j.serialNumber)} — ${j.title}${j.company ? ` (${j.company})` : ''}`,
+    }));
+  }, [jobs]);
+
   const openCreateView = () => {
     jobForm.resetFields();
     jobForm.setFieldsValue({
@@ -149,7 +226,7 @@ export function AgentPortal() {
       company: job.company,
       location: job.location,
       workMode: job.workMode,
-      postedDate: job.postedDate || '',
+      postedDate: normalizePostedDate(job.postedDate),
       applicationUrl: job.applicationUrl || '',
       description: job.description,
       aiModifications: job.aiModifications,
@@ -302,8 +379,35 @@ export function AgentPortal() {
     }
   };
 
+  const openCreateIssueView = (presetJobId?: string) => {
+    issueForm.resetFields();
+    issueForm.setFieldsValue({
+      jobId: presetJobId || pendingActionJobs[0]?.id || jobs[0]?.id,
+      message: '',
+    });
+    setSubView({ mode: 'create-issue', presetJobId });
+  };
+
+  const handleSubmitIssue = async (values: CreateIssueInput) => {
+    setSubmittingIssue(true);
+    try {
+      const ok = await createIssue(values);
+      if (ok) {
+        message.success('Issue submitted to User Issues tab');
+        issueForm.resetFields();
+        setSubView({ mode: 'list' });
+        setActiveTab('issues');
+      }
+    } finally {
+      setSubmittingIssue(false);
+    }
+  };
+
   const processingJob =
     subView.mode === 'process' ? jobs.find((j) => j.id === subView.jobId) || null : null;
+
+  const selectedIssue =
+    subView.mode === 'issue' ? issues.find((i) => i.id === subView.issueId) || null : null;
 
   const assignedColumns: TableColumnsType<JobRecord> = [
     {
@@ -432,6 +536,89 @@ export function AgentPortal() {
     },
   ];
 
+  const issueColumns: TableColumnsType<IssueRecord> = [
+    {
+      title: '#',
+      dataIndex: 'serialNumber',
+      key: 'serialNumber',
+      width: 68,
+      render: (num: number) => (
+        <span className="font-mono-num text-sm text-slate-500">{formatSerial(num)}</span>
+      ),
+    },
+    {
+      title: 'Job ID',
+      dataIndex: 'jobSerialNumber',
+      key: 'jobSerialNumber',
+      width: 92,
+      render: (num: number) => (
+        <span className="font-mono-num text-sm text-slate-600">#{formatSerial(num)}</span>
+      ),
+    },
+    {
+      title: 'Issue',
+      dataIndex: 'jobTitle',
+      key: 'jobTitle',
+      render: (title: string, record: IssueRecord) => (
+        <div className="min-w-0 max-w-xl">
+          <div className="text-[15px] font-medium text-slate-900 leading-snug">{title}</div>
+          <div className="text-xs text-slate-500 mt-0.5 truncate">
+            {record.status === 'replied' && record.userReply
+              ? `Reply: ${record.userReply}`
+              : record.message}
+          </div>
+        </div>
+      ),
+    },
+    {
+      title: 'Status',
+      dataIndex: 'status',
+      key: 'status',
+      width: 120,
+      render: (status: IssueStatus) => <IssueStatusText status={status} />,
+    },
+    {
+      title: '',
+      key: 'actions',
+      width: 148,
+      align: 'right',
+      render: (_: unknown, record: IssueRecord) => (
+        <div className="inline-flex items-center justify-end gap-1">
+          <Button
+            type={record.status === 'replied' ? 'primary' : 'default'}
+            onClick={() => setSubView({ mode: 'issue', issueId: record.id })}
+            className="h-9 px-4 whitespace-nowrap"
+          >
+            View
+          </Button>
+          <Popconfirm
+            title="Delete this issue?"
+            description="Removes the issue from Firestore for both Agent and User."
+            okText="Delete"
+            okButtonProps={{ danger: true }}
+            onConfirm={async () => {
+              const ok = await deleteIssue(record.id);
+              if (ok) message.success('Issue deleted from Firestore');
+            }}
+          >
+            <Button
+              type="text"
+              size="small"
+              aria-label={`Delete issue #${formatSerial(record.serialNumber)}`}
+              icon={
+                <Trash2
+                  className="h-4 w-4 text-slate-500 hover:text-red-600"
+                  aria-hidden="true"
+                />
+              }
+              className="h-9 w-9"
+            />
+          </Popconfirm>
+        </div>
+      ),
+    },
+  ];
+
   const tabItems = [
     {
       key: 'assigned',
@@ -530,6 +717,64 @@ export function AgentPortal() {
                 dataSource={pendingActionJobs}
                 pagination={false}
                 scroll={{ x: 640 }}
+              />
+            </div>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: 'issues',
+      label: (
+        <span className="inline-flex items-center gap-2 whitespace-nowrap">
+          <span>Issues</span>
+          <span
+            className={`font-mono-num text-xs ${
+              unresolvedIssuesCount > 0 ? 'font-semibold text-red-600' : 'text-slate-400'
+            }`}
+          >
+            {unresolvedIssuesCount}
+          </span>
+        </span>
+      ),
+      children: (
+        <div className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-sm text-slate-500 m-0">
+              Raise blockers or questions tied to a job so the user can reply directly from web or
+              Android.
+            </p>
+            <Button
+              type="primary"
+              danger
+              icon={<AlertCircle className="h-4 w-4" aria-hidden="true" />}
+              disabled={jobs.length === 0}
+              onClick={() => openCreateIssueView()}
+              className="h-10 px-4 whitespace-nowrap shrink-0 self-start sm:self-auto"
+            >
+              Report Issue
+            </Button>
+          </div>
+
+          {sortedIssues.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-xl py-16 px-6">
+              <Empty
+                description={
+                  jobs.length === 0
+                    ? 'Add a job first before reporting an issue.'
+                    : 'No issues reported yet. Click Report Issue if you hit a blocker while applying.'
+                }
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+              />
+            </div>
+          ) : (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden job-table">
+              <Table<IssueRecord>
+                rowKey="id"
+                columns={issueColumns}
+                dataSource={sortedIssues}
+                pagination={false}
+                scroll={{ x: 600 }}
               />
             </div>
           )}
@@ -655,19 +900,22 @@ export function AgentPortal() {
 
                   <Form.Item
                     label={
-                      <span className="text-sm font-semibold text-slate-800">
-                        Posted Date &amp; Time
-                      </span>
+                      <span className="text-sm font-semibold text-slate-800">Posted Date</span>
                     }
                     name="postedDate"
+                    extra={
+                      <span className="text-xs text-slate-400">
+                        Optional · shown as DD/MM/YY, stored as YYYY-MM-DD for filtering
+                      </span>
+                    }
                     rules={[
-                      { max: LIMITS.maxPostedDate, message: `Max ${LIMITS.maxPostedDate} characters` },
+                      {
+                        pattern: /^(|\d{4}-\d{2}-\d{2})$/,
+                        message: 'Pick a valid date',
+                      },
                     ]}
                   >
-                    <Input
-                      maxLength={LIMITS.maxPostedDate}
-                      placeholder="Optional, e.g. 26 Dec 2026, 14:30 CET"
-                    />
+                    <Input type="date" allowClear />
                   </Form.Item>
                 </div>
 
@@ -849,7 +1097,18 @@ export function AgentPortal() {
                 <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>Back to Pending Actions</span>
               </button>
-              <QueueStatusText status={processingJob.queueStatus} />
+              <div className="flex items-center gap-3 shrink-0">
+                <Button
+                  danger
+                  size="small"
+                  icon={<AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />}
+                  onClick={() => openCreateIssueView(processingJob.id)}
+                  className="h-8 px-3 whitespace-nowrap"
+                >
+                  Report Issue
+                </Button>
+                <QueueStatusText status={processingJob.queueStatus} />
+              </div>
             </div>
 
             <div className="w-full max-w-[820px] mx-auto px-4 sm:px-6 lg:px-10 py-8 sm:py-10 space-y-8">
@@ -1144,6 +1403,103 @@ export function AgentPortal() {
               </section>
             </div>
           </div>
+        ) : subView.mode === 'create-issue' ? (
+          <div className="min-h-[calc(100vh-60px)] bg-white flex flex-col">
+            <div className="sticky top-[60px] z-20 bg-white/95 backdrop-blur border-b border-slate-200 px-4 sm:px-6 lg:px-10 h-14 flex items-center justify-between gap-4">
+              <button
+                type="button"
+                onClick={() => setSubView({ mode: 'list' })}
+                className="inline-flex items-center gap-2 text-sm font-medium text-slate-600 hover:text-slate-900 transition-colors cursor-pointer whitespace-nowrap py-2"
+              >
+                <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Back to Issues</span>
+              </button>
+              <span className="text-xs font-medium text-red-600 whitespace-nowrap">New Issue</span>
+            </div>
+
+            <div className="w-full max-w-[760px] mx-auto px-4 sm:px-6 lg:px-10 py-8 sm:py-10">
+              <h1 className="font-display text-2xl font-semibold tracking-tight text-slate-900 mb-2 mt-0">
+                Report Issue to User
+              </h1>
+              <p className="text-sm text-slate-500 mb-8 mt-0">
+                Select the related job and explain the blocker or question. It will appear live in
+                the User&apos;s Issues tab on web and Android.
+              </p>
+
+              <Form
+                form={issueForm}
+                layout="vertical"
+                onFinish={(vals) => void handleSubmitIssue(vals)}
+                requiredMark={false}
+              >
+                <Form.Item
+                  label={<span className="text-sm font-semibold text-slate-800">Related Job</span>}
+                  name="jobId"
+                  rules={[{ required: true, message: 'Select the related job' }]}
+                >
+                  <Select
+                    size="large"
+                    showSearch
+                    optionFilterProp="label"
+                    placeholder="Select job by #ID or title"
+                    options={issueJobOptions}
+                  />
+                </Form.Item>
+
+                <Form.Item
+                  label={
+                    <span className="text-sm font-semibold text-slate-800">Issue Details</span>
+                  }
+                  name="message"
+                  rules={[
+                    { required: true, message: 'Describe the issue for the user' },
+                    { max: LIMITS.maxIssueMessage },
+                  ]}
+                >
+                  <TextArea
+                    rows={6}
+                    maxLength={LIMITS.maxIssueMessage}
+                    placeholder="Describe the problem you encountered while applying (e.g. required question, missing document, salary expectation, account login prompt)..."
+                  />
+                </Form.Item>
+
+                <div className="pt-6 mt-4 border-t border-slate-200 flex items-center justify-end gap-3">
+                  <Button size="large" onClick={() => setSubView({ mode: 'list' })}>
+                    Cancel
+                  </Button>
+                  <Button
+                    type="primary"
+                    danger
+                    htmlType="submit"
+                    size="large"
+                    loading={submittingIssue}
+                    icon={<Send className="h-4 w-4" aria-hidden="true" />}
+                    className="px-7"
+                  >
+                    Submit to User
+                  </Button>
+                </div>
+              </Form>
+            </div>
+          </div>
+        ) : subView.mode === 'issue' && selectedIssue ? (
+          <IssueDetailView
+            issue={selectedIssue}
+            mode="agent"
+            hasRelatedJob={jobs.some((j) => j.id === selectedIssue.jobId)}
+            onBack={() => setSubView({ mode: 'list' })}
+            onOpenRelatedJob={() => {
+              const related = jobs.find((j) => j.id === selectedIssue.jobId);
+              if (!related) return;
+              if (related.stage === 'queued') {
+                openProcessView(related);
+              } else {
+                openEditView(related);
+              }
+            }}
+            onSetStatus={setIssueStatus}
+            onDelete={deleteIssue}
+          />
         ) : (
           <div className="max-w-[1040px] mx-auto px-4 sm:px-6 py-7 sm:py-8">
             <div className="mb-4">

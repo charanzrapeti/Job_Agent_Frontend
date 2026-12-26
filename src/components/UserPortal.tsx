@@ -13,22 +13,25 @@ import {
   Menu,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
-import type { JobRecord, QueueStatus, UserJobsTab, UserPage } from '../types';
+import type { IssueRecord, IssueStatus, JobRecord, QueueStatus, UserJobsTab, UserPage } from '../types';
 import {
   formatSerial,
   formatTimestamp,
+  IssueStatusText,
   QueueStatusText,
   UpdateStatusText,
 } from './StatusIndicator';
+import { IssueDetailView } from './IssueDetailView';
 import { JobDetailView } from './JobDetailView';
 import { MyDocumentsView } from './MyDocumentsView';
 
-const TAB_ORDER: UserJobsTab[] = ['filtered', 'queue', 'updates'];
+const TAB_ORDER: UserJobsTab[] = ['filtered', 'queue', 'updates', 'issues'];
 
 export function UserPortal() {
   const {
     user,
     jobs,
+    issues,
     dataLoading,
     cloudError,
     sampleSeeded,
@@ -40,6 +43,7 @@ export function UserPortal() {
     updateHumanInputs,
     approveJob,
     rejectJob,
+    replyToIssue,
     simulateRandomUpdate,
     markUpdateRead,
     markAllUpdatesRead,
@@ -51,6 +55,7 @@ export function UserPortal() {
   const [activePage, setActivePage] = useState<UserPage>('jobs');
   const [activeTab, setActiveTab] = useState<UserJobsTab>('filtered');
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
+  const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null);
   const [queueFilter, setQueueFilter] = useState<'all' | QueueStatus>('all');
   const [expandedUpdateId, setExpandedUpdateId] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
@@ -58,6 +63,7 @@ export function UserPortal() {
   const touchStartX = useRef<number | null>(null);
   const touchStartY = useRef<number | null>(null);
   const seenUpdateTimestamps = useRef<Record<string, string | null>>({});
+  const seenIssueIds = useRef<Set<string> | null>(null);
 
   useEffect(() => {
     if (!dataLoading && selectedJobId && !jobs.some((j) => j.id === selectedJobId)) {
@@ -99,6 +105,38 @@ export function UserPortal() {
       prevMap[job.id] = nextTs;
     }
   }, [dataLoading, jobs, notification, markUpdateRead]);
+
+  useEffect(() => {
+    if (!dataLoading && selectedIssueId && !issues.some((i) => i.id === selectedIssueId)) {
+      setSelectedIssueId(null);
+      message.info('This issue was removed from Firestore.');
+    }
+  }, [dataLoading, issues, selectedIssueId, message]);
+
+  useEffect(() => {
+    if (dataLoading) return;
+    if (seenIssueIds.current === null) {
+      seenIssueIds.current = new Set(issues.map((i) => i.id));
+      return;
+    }
+    for (const issue of issues) {
+      if (!seenIssueIds.current.has(issue.id) && issue.status === 'open') {
+        notification.error({
+          title: `New issue on Job #${formatSerial(issue.jobSerialNumber)}`,
+          description: issue.jobTitle,
+          placement: 'topRight',
+          duration: 6,
+          onClick: () => {
+            setActivePage('jobs');
+            setSelectedJobId(null);
+            setActiveTab('issues');
+            setSelectedIssueId(issue.id);
+          },
+        });
+      }
+      seenIssueIds.current.add(issue.id);
+    }
+  }, [dataLoading, issues, notification]);
 
   const filteredJobs = useMemo(
     () =>
@@ -149,6 +187,24 @@ export function UserPortal() {
     () => (selectedJobId ? jobs.find((j) => j.id === selectedJobId) || null : null),
     [jobs, selectedJobId],
   );
+
+  const selectedIssue = useMemo(
+    () => (selectedIssueId ? issues.find((i) => i.id === selectedIssueId) || null : null),
+    [issues, selectedIssueId],
+  );
+
+  const openIssuesCount = useMemo(
+    () => issues.filter((i) => i.status === 'open').length,
+    [issues],
+  );
+
+  const sortedIssues = useMemo(() => {
+    const rank: Record<IssueStatus, number> = { open: 0, replied: 1, resolved: 2 };
+    return [...issues].sort((a, b) => {
+      if (rank[a.status] !== rank[b.status]) return rank[a.status] - rank[b.status];
+      return b.serialNumber - a.serialNumber;
+    });
+  }, [issues]);
 
   const handleTouchStart = (e: React.TouchEvent) => {
     touchStartX.current = e.touches[0].clientX;
@@ -312,6 +368,61 @@ export function UserPortal() {
           className="h-9 px-3 text-indigo-600 hover:!text-indigo-800 whitespace-nowrap"
         >
           View Details
+        </Button>
+      ),
+    },
+  ];
+
+  const issueColumns: TableColumnsType<IssueRecord> = [
+    {
+      title: '#',
+      dataIndex: 'serialNumber',
+      key: 'serialNumber',
+      width: 68,
+      render: (num: number) => (
+        <span className="font-mono-num text-sm text-slate-500">{formatSerial(num)}</span>
+      ),
+    },
+    {
+      title: 'Job ID',
+      dataIndex: 'jobSerialNumber',
+      key: 'jobSerialNumber',
+      width: 92,
+      render: (num: number) => (
+        <span className="font-mono-num text-sm text-slate-600">#{formatSerial(num)}</span>
+      ),
+    },
+    {
+      title: 'Issue',
+      dataIndex: 'jobTitle',
+      key: 'jobTitle',
+      render: (title: string, record: IssueRecord) => (
+        <div className="min-w-0 max-w-xl">
+          <div className="text-[15px] font-medium text-slate-900 leading-snug">{title}</div>
+          <div className="text-xs text-slate-500 mt-0.5 truncate">{record.message}</div>
+        </div>
+      ),
+    },
+    {
+      title: 'Status',
+      dataIndex: 'status',
+      key: 'status',
+      width: 120,
+      render: (status: IssueStatus) => <IssueStatusText status={status} />,
+    },
+    {
+      title: '',
+      key: 'actions',
+      width: 100,
+      align: 'right',
+      render: (_: unknown, record: IssueRecord) => (
+        <Button
+          type={record.status === 'open' ? 'primary' : 'default'}
+          danger={record.status === 'open'}
+          onClick={() => setSelectedIssueId(record.id)}
+          className="h-9 px-4 whitespace-nowrap"
+        >
+          View
         </Button>
       ),
     },
@@ -564,6 +675,48 @@ export function UserPortal() {
         </div>
       ),
     },
+    {
+      key: 'issues',
+      label: (
+        <span className="inline-flex items-center gap-2 whitespace-nowrap">
+          <span>Issues</span>
+          <span
+            className={`font-mono-num text-xs ${
+              openIssuesCount > 0 ? 'font-semibold text-red-600' : 'text-slate-400'
+            }`}
+          >
+            {openIssuesCount}
+          </span>
+        </span>
+      ),
+      children: (
+        <div className="space-y-4">
+          <p className="text-sm text-slate-500 m-0">
+            Problems reported by the agent while applying appear here. Open an issue to send your
+            reply back to the agent.
+          </p>
+
+          {sortedIssues.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-xl py-16 px-6">
+              <Empty
+                description="No issues reported by the agent."
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+              />
+            </div>
+          ) : (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden job-table">
+              <Table<IssueRecord>
+                rowKey="id"
+                columns={issueColumns}
+                dataSource={sortedIssues}
+                pagination={false}
+                scroll={{ x: 600 }}
+              />
+            </div>
+          )}
+        </div>
+      ),
+    },
   ];
 
   return (
@@ -610,6 +763,7 @@ export function UserPortal() {
             onClick={() => {
               setActivePage('jobs');
               setSelectedJobId(null);
+              setSelectedIssueId(null);
               setDrawerOpen(false);
             }}
             className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
@@ -627,6 +781,7 @@ export function UserPortal() {
             onClick={() => {
               setActivePage('documents');
               setSelectedJobId(null);
+              setSelectedIssueId(null);
               setDrawerOpen(false);
             }}
             className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
@@ -708,6 +863,19 @@ export function UserPortal() {
           </div>
         ) : activePage === 'documents' ? (
           <MyDocumentsView />
+        ) : selectedIssue ? (
+          <IssueDetailView
+            issue={selectedIssue}
+            mode="user"
+            hasRelatedJob={jobs.some((j) => j.id === selectedIssue.jobId)}
+            onBack={() => setSelectedIssueId(null)}
+            onOpenRelatedJob={() => {
+              const targetId = selectedIssue.jobId;
+              setSelectedIssueId(null);
+              setSelectedJobId(targetId);
+            }}
+            onReply={replyToIssue}
+          />
         ) : selectedJob ? (
           <JobDetailView
             job={selectedJob}

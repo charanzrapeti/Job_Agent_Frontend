@@ -2,9 +2,9 @@ export type UserRole = 'user' | 'agent' | null;
 
 export type UserPage = 'jobs' | 'documents';
 
-export type UserJobsTab = 'filtered' | 'queue' | 'updates';
+export type UserJobsTab = 'filtered' | 'queue' | 'updates' | 'issues';
 
-export type AgentTab = 'assigned' | 'pending';
+export type AgentTab = 'assigned' | 'pending' | 'issues';
 
 export type JobStage = 'filtered' | 'queued';
 
@@ -87,6 +87,29 @@ export interface PushUpdateInput {
   status: Exclude<UpdateStatus, 'waiting'>;
   headline: string;
   summary: string;
+}
+
+export type IssueStatus = 'open' | 'replied' | 'resolved';
+
+export interface IssueRecord {
+  id: string;
+  serialNumber: number;
+  jobId: string;
+  jobSerialNumber: number;
+  jobTitle: string;
+  company: string;
+  message: string;
+  userReply: string;
+  status: IssueStatus;
+  repliedAt: string | null;
+  resolvedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateIssueInput {
+  jobId: string;
+  message: string;
 }
 
 export interface SharedDataSnapshot {

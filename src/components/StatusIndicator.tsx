@@ -1,13 +1,15 @@
 import {
+  AlertCircle,
   CheckCircle2,
   Clock3,
   Loader2,
   MailCheck,
   CalendarCheck2,
+  MessageSquareReply,
   XCircle,
   Hourglass,
 } from 'lucide-react';
-import type { QueueStatus, UpdateStatus } from '../types';
+import type { IssueStatus, QueueStatus, UpdateStatus } from '../types';
 
 export function formatSerial(serial: number): string {
   return String(serial).padStart(2, '0');
@@ -41,21 +43,25 @@ export function formatShortDate(iso: string | null): string {
 export function formatPostedDateTime(raw: string | null): string {
   const trimmed = (raw ?? '').trim();
   if (!trimmed) return '';
-  if (/^\d{4}-\d{2}-\d{2}T/.test(trimmed)) {
-    const formatted = formatTimestamp(trimmed);
-    return formatted === '—' ? trimmed : formatted;
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/.exec(trimmed);
+  if (isoMatch) {
+    const [, yyyy, mm, dd] = isoMatch;
+    return `${dd}/${mm}/${yyyy.slice(2)}`;
   }
-  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-    const formatted = formatShortDate(trimmed);
-    return formatted === '—' ? trimmed : formatted;
+  const date = new Date(trimmed);
+  if (!Number.isNaN(date.getTime())) {
+    const dd = String(date.getDate()).padStart(2, '0');
+    const mm = String(date.getMonth() + 1).padStart(2, '0');
+    const yy = String(date.getFullYear()).slice(2);
+    return `${dd}/${mm}/${yy}`;
   }
-  return trimmed;
+  return '';
 }
 
 export function formatPostedLabel(raw: string | null): string {
   const value = formatPostedDateTime(raw);
   if (!value) return '';
-  return /^posted\b/i.test(value) ? value : `Posted ${value}`;
+  return `Posted ${value}`;
 }
 
 const QUEUE_META: Record<
@@ -128,6 +134,37 @@ export function getUpdateStatusLabel(status: UpdateStatus): string {
 
 export function UpdateStatusText({ status }: { status: UpdateStatus }) {
   const { label, colorClass, Icon } = UPDATE_META[status];
+  return (
+    <span className={`inline-flex items-center gap-1.5 text-sm font-medium whitespace-nowrap ${colorClass}`}>
+      <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+      <span>{label}</span>
+    </span>
+  );
+}
+
+const ISSUE_META: Record<
+  IssueStatus,
+  { label: string; colorClass: string; Icon: typeof AlertCircle }
+> = {
+  open: {
+    label: 'Open',
+    colorClass: 'text-red-600',
+    Icon: AlertCircle,
+  },
+  replied: {
+    label: 'Replied',
+    colorClass: 'text-indigo-700',
+    Icon: MessageSquareReply,
+  },
+  resolved: {
+    label: 'Resolved',
+    colorClass: 'text-emerald-700',
+    Icon: CheckCircle2,
+  },
+};
+
+export function IssueStatusText({ status }: { status: IssueStatus }) {
+  const { label, colorClass, Icon } = ISSUE_META[status];
   return (
     <span className={`inline-flex items-center gap-1.5 text-sm font-medium whitespace-nowrap ${colorClass}`}>
       <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
