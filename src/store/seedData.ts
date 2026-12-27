@@ -389,15 +389,9 @@ export const SIMULATED_UPDATE_POOL: PushUpdateInput[] = [
   },
   {
     status: 'update',
-    headline: 'Moved to hiring manager review',
+    headline: 'Confirmation mail received',
     summary:
-      'Recruiting email parsed: Your CV and Motivation Letter passed initial screening and are now under review by the engineering lead.',
-  },
-  {
-    status: 'update',
-    headline: 'Take-home task details shared',
-    summary:
-      'Follow-up email parsed: The team sent a link to an optional 2-hour component review exercise due next Friday.',
+      'Confirmation email parsed: Your application has been received and confirmed by the recruiting team.',
   },
   {
     status: 'rejected',

@@ -95,7 +95,7 @@ export function DashboardView({
       },
       {
         key: 'update',
-        label: 'New Update',
+        label: 'Confirmed',
         count: employerUpdates,
         color: '#4f46e5',
         bgClass: 'bg-indigo-600',

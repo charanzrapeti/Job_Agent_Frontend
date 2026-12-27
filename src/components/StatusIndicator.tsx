@@ -293,7 +293,7 @@ const UPDATE_META: Record<
     Icon: Hourglass,
   },
   update: {
-    label: 'New Update',
+    label: 'Confirmed',
     colorClass: 'text-indigo-700',
     Icon: MailCheck,
   },
@@ -318,6 +318,69 @@ export function UpdateStatusText({ status }: { status: UpdateStatus }) {
   return (
     <span className={`inline-flex items-center gap-1.5 text-sm font-medium whitespace-nowrap ${colorClass}`}>
       <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+      <span>{label}</span>
+    </span>
+  );
+}
+
+const COMPLETED_STATUS_META: Record<
+  UpdateStatus,
+  {
+    label: string;
+    textClass: string;
+    boxClass: string;
+    Icon: typeof CheckCircle2;
+  }
+> = {
+  waiting: {
+    label: 'COMPLETED',
+    textClass: 'text-emerald-700',
+    boxClass: 'bg-emerald-50 border-emerald-300 text-emerald-800',
+    Icon: CheckCircle2,
+  },
+  update: {
+    label: 'CONFIRMED',
+    textClass: 'text-indigo-700',
+    boxClass: 'bg-indigo-50 border-indigo-300 text-indigo-800',
+    Icon: MailCheck,
+  },
+  interview: {
+    label: 'INTERVIEW',
+    textClass: 'text-emerald-700',
+    boxClass: 'bg-emerald-50 border-emerald-300 text-emerald-800',
+    Icon: CalendarCheck2,
+  },
+  rejected: {
+    label: 'REJECTED',
+    textClass: 'text-red-700',
+    boxClass: 'bg-red-50 border-red-300 text-red-800',
+    Icon: XCircle,
+  },
+};
+
+export function CompletedJobStatusText({
+  updateStatus,
+  boxed = false,
+}: {
+  updateStatus: UpdateStatus;
+  boxed?: boolean;
+}) {
+  const { label, textClass, boxClass, Icon } = COMPLETED_STATUS_META[updateStatus];
+  if (boxed) {
+    return (
+      <span
+        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-mono-num text-xs font-semibold whitespace-nowrap ${boxClass}`}
+      >
+        <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span>{label}</span>
+      </span>
+    );
+  }
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 font-mono-num text-xs font-semibold whitespace-nowrap ${textClass}`}
+    >
+      <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       <span>{label}</span>
     </span>
   );

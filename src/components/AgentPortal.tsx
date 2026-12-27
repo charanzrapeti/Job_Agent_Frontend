@@ -33,6 +33,7 @@ import type {
   JobStatus,
 } from '../types';
 import {
+  CompletedJobStatusText,
   formatSerial,
   formatTimestamp,
   getJobTabForStatus,
@@ -619,7 +620,9 @@ export function AgentPortal() {
       dataIndex: 'status',
       key: 'status',
       width: 150,
-      render: (status: JobStatus) => <JobStatusText status={status} />,
+      render: (_status: JobStatus, record: JobRecord) => (
+        <CompletedJobStatusText updateStatus={record.update.status} />
+      ),
     },
     {
       title: '',

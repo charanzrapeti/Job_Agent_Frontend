@@ -28,6 +28,7 @@ import type {
 } from '../types';
 import { getDocumentIcon } from './MyDocumentsView';
 import {
+  CompletedJobStatusText,
   formatPostedLabel,
   formatSerial,
   formatTimestamp,
@@ -248,7 +249,11 @@ export function JobDetailView({
             #{formatSerial(job.serialNumber)}
           </span>
           {issue && <IssueRaiserBadge issueType={issue.issueType} />}
-          <JobStatusText status={job.status} boxed />
+          {job.status === 'COMPLETED' ? (
+            <CompletedJobStatusText updateStatus={job.update.status} boxed />
+          ) : (
+            <JobStatusText status={job.status} boxed />
+          )}
         </div>
       </div>
 
@@ -333,7 +338,11 @@ export function JobDetailView({
               <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                 Current Stage
               </span>
-              <JobStatusText status={job.status} boxed />
+              {job.status === 'COMPLETED' ? (
+                <CompletedJobStatusText updateStatus={job.update.status} boxed />
+              ) : (
+                <JobStatusText status={job.status} boxed />
+              )}
               {issue && <IssueRaiserBadge issueType={issue.issueType} />}
             </div>
             <span className="text-xs text-slate-500">
@@ -1443,7 +1452,11 @@ export function JobDetailView({
               <Form
                 form={updateForm}
                 layout="vertical"
-                initialValues={{ status: 'update', headline: '', summary: '' }}
+                initialValues={{
+                  status: 'update',
+                  headline: 'Confirmation mail received',
+                  summary: 'Confirmation mail received.',
+                }}
                 onFinish={async (vals) => {
                   const ok = await runAction(
                     'push-update',
@@ -1452,7 +1465,11 @@ export function JobDetailView({
                   );
                   if (ok) {
                     updateForm.resetFields();
-                    updateForm.setFieldsValue({ status: 'update', headline: '', summary: '' });
+                    updateForm.setFieldsValue({
+                      status: 'update',
+                      headline: 'Confirmation mail received',
+                      summary: 'Confirmation mail received.',
+                    });
                   }
                 }}
                 requiredMark={false}
@@ -1461,10 +1478,31 @@ export function JobDetailView({
                   <Form.Item label="Update Status" name="status" rules={[{ required: true }]}>
                     <Select
                       options={[
-                        { value: 'update', label: 'New Update' },
+                        { value: 'update', label: 'Confirmation' },
                         { value: 'interview', label: 'Interview' },
                         { value: 'rejected', label: 'Rejected' },
                       ]}
+                      onChange={(nextStatus: Exclude<UpdateStatus, 'waiting'>) => {
+                        const curHeadline = (updateForm.getFieldValue('headline') as string) || '';
+                        const curSummary = (updateForm.getFieldValue('summary') as string) || '';
+                        if (nextStatus === 'update') {
+                          updateForm.setFieldsValue({
+                            headline: curHeadline.trim() || 'Confirmation mail received',
+                            summary: curSummary.trim() || 'Confirmation mail received.',
+                          });
+                        } else {
+                          updateForm.setFieldsValue({
+                            headline:
+                              curHeadline.trim() === 'Confirmation mail received'
+                                ? ''
+                                : curHeadline,
+                            summary:
+                              curSummary.trim() === 'Confirmation mail received.'
+                                ? ''
+                                : curSummary,
+                          });
+                        }
+                      }}
                     />
                   </Form.Item>
                   <Form.Item
@@ -1478,7 +1516,7 @@ export function JobDetailView({
                   >
                     <Input
                       maxLength={LIMITS.maxUpdateHeadline}
-                      placeholder="e.g. Interview invitation received"
+                      placeholder="e.g. Confirmation mail received"
                     />
                   </Form.Item>
                 </div>
@@ -1493,7 +1531,7 @@ export function JobDetailView({
                   <TextArea
                     rows={3}
                     maxLength={LIMITS.maxUpdateSummary}
-                    placeholder="Summarize the email received from the company..."
+                    placeholder="e.g. Confirmation mail received from the company..."
                   />
                 </Form.Item>
                 <Button
