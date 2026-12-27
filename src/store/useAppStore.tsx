@@ -483,6 +483,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   }));
 
   const jobsRef = useRef<JobRecord[]>([]);
+  const rawJobMetaRef = useRef<Map<string, Record<string, unknown>>>(new Map());
   const issuesRef = useRef<IssueRecord[]>([]);
   const legacyIssueIdsRef = useRef<Set<string>>(new Set());
   const preferencesExistsRef = useRef<boolean>(false);
@@ -494,16 +495,30 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   issuesRef.current = issues;
 
   const surfaceWriteError = useCallback(
-    (error: unknown, operation: OperationType, path: string): false => {
+    (
+      error: unknown,
+      operation: OperationType,
+      path: string,
+      payloadKeys?: string[],
+    ): false => {
       if (isQuotaExceededError(error)) {
         const msg = `Daily Firestore free-tier quota exceeded. Quotas reset at midnight Pacific. Manage database: ${getQuotaUpgradeUrl()}`;
         setCloudError(msg);
         return false;
       }
+      const match = /\/jobs\/([^/]+)$/.exec(path);
+      const jobMeta = match ? rawJobMetaRef.current.get(match[1]) : undefined;
+      const diagnostics =
+        jobMeta || payloadKeys
+          ? {
+              ...(jobMeta ? { docMeta: jobMeta } : {}),
+              ...(payloadKeys ? { payloadKeys } : {}),
+            }
+          : undefined;
       setCloudError(
         error instanceof Error ? error.message : 'Unable to sync change to Firestore.',
       );
-      handleFirestoreError(error, operation, path);
+      handleFirestoreError(error, operation, path, diagnostics);
     },
     [],
   );
@@ -654,9 +669,41 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     const unsubJobs = onSnapshot(
       jobsQuery,
       (snapshot) => {
-        const nextJobs = snapshot.docs.map((d) =>
-          mapFirestoreJob(d.id, d.data() as Record<string, unknown>),
-        );
+        const metaMap = new Map<string, Record<string, unknown>>(rawJobMetaRef.current);
+        const nextJobs = snapshot.docs.map((d) => {
+          const raw = d.data() as Record<string, unknown>;
+          if (!d.metadata.hasPendingWrites) {
+            const fieldTypes: Record<string, string> = {};
+            for (const [k, v] of Object.entries(raw)) {
+              if (v === null) fieldTypes[k] = 'null';
+              else if (v instanceof Timestamp) fieldTypes[k] = 'timestamp';
+              else if (Array.isArray(v)) fieldTypes[k] = `array(${v.length})`;
+              else if (typeof v === 'string') fieldTypes[k] = `string(${v.length})`;
+              else fieldTypes[k] = typeof v;
+            }
+            const rawIssue = raw.issue && typeof raw.issue === 'object' ? (raw.issue as Record<string, unknown>) : null;
+            const rawIssueMsgs = rawIssue && Array.isArray(rawIssue.messages) ? rawIssue.messages : null;
+            const lastMsg =
+              rawIssueMsgs && rawIssueMsgs.length > 0 && rawIssueMsgs[rawIssueMsgs.length - 1] && typeof rawIssueMsgs[rawIssueMsgs.length - 1] === 'object'
+                ? (rawIssueMsgs[rawIssueMsgs.length - 1] as Record<string, unknown>)
+                : null;
+            const rawUpdate = raw.update && typeof raw.update === 'object' ? (raw.update as Record<string, unknown>) : null;
+            metaMap.set(d.id, {
+              fromCache: d.metadata.fromCache,
+              ownerMatchesUid: raw.ownerId === uid,
+              status: raw.status ?? null,
+              stage: raw.stage ?? null,
+              queueStatus: raw.queueStatus ?? null,
+              fieldTypes,
+              issueKeys: rawIssue ? Object.keys(rawIssue) : null,
+              issueMsgCount: rawIssueMsgs ? rawIssueMsgs.length : null,
+              issueLastMsgKeys: lastMsg ? Object.keys(lastMsg) : null,
+              updateKeys: rawUpdate ? Object.keys(rawUpdate) : null,
+            });
+          }
+          return mapFirestoreJob(d.id, raw);
+        });
+        rawJobMetaRef.current = metaMap;
         const maxSerial = nextJobs.reduce((max, j) => Math.max(max, j.serialNumber), 0);
         nextSerialRef.current = Math.min(maxSerial + 1, LIMITS.maxSerialNumber);
         setJobs(nextJobs);
@@ -1021,17 +1068,18 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       const existing = jobsRef.current.find((j) => j.id === id);
       if (!existing || existing.status !== 'FILTERED') return false;
       const path = `users/${uid}/jobs/${id}`;
+      const patch = {
+        status: 'REJECTED',
+        stage: 'queued',
+        queueStatus: 'pending',
+        rejectedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
       try {
-        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
-          status: 'REJECTED',
-          stage: 'queued',
-          queueStatus: 'pending',
-          rejectedAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), patch);
         return true;
       } catch (error) {
-        return surfaceWriteError(error, OperationType.UPDATE, path);
+        return surfaceWriteError(error, OperationType.UPDATE, path, Object.keys(patch));
       }
     },
     [uid, surfaceWriteError],
@@ -1097,18 +1145,19 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         LIMITS.maxHumanInputs,
       );
       const path = `users/${uid}/jobs/${id}`;
+      const patch = {
+        status: 'QUEUED',
+        stage: 'queued',
+        queueStatus: 'pending',
+        humanInputs: safeInputs,
+        approvedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
       try {
-        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
-          status: 'QUEUED',
-          stage: 'queued',
-          queueStatus: 'pending',
-          humanInputs: safeInputs,
-          approvedAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), patch);
         return true;
       } catch (error) {
-        return surfaceWriteError(error, OperationType.UPDATE, path);
+        return surfaceWriteError(error, OperationType.UPDATE, path, Object.keys(patch));
       }
     },
     [uid, surfaceWriteError],
@@ -1151,18 +1200,19 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       };
 
       const path = `users/${uid}/jobs/${id}`;
+      const patch = {
+        status: 'CHANGES_REQUESTED',
+        stage: 'queued',
+        queueStatus: 'pending',
+        humanInputs: truncate(comment, LIMITS.maxHumanInputs),
+        issue: serializeJobIssue(nextIssue, { lastUserReplyAt: Timestamp.now() }),
+        updatedAt: serverTimestamp(),
+      };
       try {
-        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
-          status: 'CHANGES_REQUESTED',
-          stage: 'queued',
-          queueStatus: 'pending',
-          humanInputs: truncate(comment, LIMITS.maxHumanInputs),
-          issue: serializeJobIssue(nextIssue, { lastUserReplyAt: Timestamp.now() }),
-          updatedAt: serverTimestamp(),
-        });
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), patch);
         return true;
       } catch (error) {
-        return surfaceWriteError(error, OperationType.UPDATE, path);
+        return surfaceWriteError(error, OperationType.UPDATE, path, Object.keys(patch));
       }
     },
     [uid, surfaceWriteError],
@@ -1174,16 +1224,17 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       const existing = jobsRef.current.find((j) => j.id === id);
       if (!existing || existing.status !== 'QUEUED') return false;
       const path = `users/${uid}/jobs/${id}`;
+      const patch = {
+        status: 'PROCESSING',
+        stage: 'queued',
+        queueStatus: 'working',
+        updatedAt: serverTimestamp(),
+      };
       try {
-        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
-          status: 'PROCESSING',
-          stage: 'queued',
-          queueStatus: 'working',
-          updatedAt: serverTimestamp(),
-        });
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), patch);
         return true;
       } catch (error) {
-        return surfaceWriteError(error, OperationType.UPDATE, path);
+        return surfaceWriteError(error, OperationType.UPDATE, path, Object.keys(patch));
       }
     },
     [uid, surfaceWriteError],
@@ -1195,18 +1246,19 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       const existing = jobsRef.current.find((j) => j.id === id);
       if (!existing || existing.status !== 'PROCESSING') return false;
       const path = `users/${uid}/jobs/${id}`;
+      const patch = {
+        status: 'COMPLETED',
+        stage: 'queued',
+        queueStatus: 'done',
+        completedAt: serverTimestamp(),
+        processedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
       try {
-        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
-          status: 'COMPLETED',
-          stage: 'queued',
-          queueStatus: 'done',
-          completedAt: serverTimestamp(),
-          processedAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), patch);
         return true;
       } catch (error) {
-        return surfaceWriteError(error, OperationType.UPDATE, path);
+        return surfaceWriteError(error, OperationType.UPDATE, path, Object.keys(patch));
       }
     },
     [uid, surfaceWriteError],
@@ -1249,17 +1301,18 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       };
 
       const path = `users/${uid}/jobs/${id}`;
+      const patch = {
+        status: 'ISSUE',
+        stage: 'queued',
+        queueStatus: 'pending',
+        issue: serializeJobIssue(nextIssue, { lastAgentMessageAt: Timestamp.now() }),
+        updatedAt: serverTimestamp(),
+      };
       try {
-        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
-          status: 'ISSUE',
-          stage: 'queued',
-          queueStatus: 'pending',
-          issue: serializeJobIssue(nextIssue, { lastAgentMessageAt: Timestamp.now() }),
-          updatedAt: serverTimestamp(),
-        });
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), patch);
         return true;
       } catch (error) {
-        return surfaceWriteError(error, OperationType.UPDATE, path);
+        return surfaceWriteError(error, OperationType.UPDATE, path, Object.keys(patch));
       }
     },
     [uid, surfaceWriteError],

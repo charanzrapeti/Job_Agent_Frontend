@@ -162,6 +162,8 @@ export function JobDetailView({
   const statusMeta = JOB_STATUS_META[job.status];
   const issue = job.issue;
   const threadMessages = issue?.messages ?? [];
+  const lastThreadMessage =
+    threadMessages.length > 0 ? threadMessages[threadMessages.length - 1] : null;
   const isCompleted = job.status === 'COMPLETED';
   const isTerminal = job.status === 'REJECTED' || job.status === 'ABORTED' || isCompleted;
   const isIssueTabStatus =
@@ -518,12 +520,12 @@ export function JobDetailView({
                   <div className="space-y-3">
                     <ul className="text-xs text-slate-600 space-y-1 m-0 pl-4 list-disc">
                       <li>
-                        <strong>Reply / Give more feedback</strong> → stays <code>PENDING</code>
+                        <strong>Reply / Ask another question</strong> → stays <code>PENDING</code>
                       </li>
                       {issue?.issueType === 'user' ? (
                         <li>
-                          <strong>Mark Resolved</strong> (User issue only) → <code>RESOLVED</code>{' '}
-                          → auto-moves to <code>QUEUED</code>
+                          <strong>Mark as Resolved</strong> (User issue only) →{' '}
+                          <code>RESOLVED</code> → auto-moves to <code>QUEUED</code>
                         </li>
                       ) : (
                         <li className="text-orange-800">
@@ -547,12 +549,12 @@ export function JobDetailView({
                               void runAction(
                                 'resolve-user',
                                 () => onResolveIssue(job.id, 'user'),
-                                'Issue marked Resolved — moved automatically to Approved / Queue as QUEUED',
+                                'Issue marked as Resolved — moved automatically to Approved / Queue as QUEUED',
                               )
                             }
                             className="h-9 px-4 bg-emerald-700 hover:!bg-emerald-800"
                           >
-                            Mark Resolved
+                            Mark as Resolved
                           </Button>
                         )}
                         {onAbortIssue && (
@@ -792,7 +794,7 @@ export function JobDetailView({
                       </li>
                       {issue?.issueType === 'agent' ? (
                         <li>
-                          <strong>Mark Resolved</strong> (Agent issue only, after reading user
+                          <strong>Mark as Resolved</strong> (Agent issue only, after reading user
                           reply) → <code>RESOLVED</code> → auto-moves to <code>QUEUED</code>
                         </li>
                       ) : (
@@ -812,12 +814,12 @@ export function JobDetailView({
                           void runAction(
                             'resolve-agent',
                             () => onResolveIssue(job.id, 'agent'),
-                            'Agent issue marked Resolved — moved automatically to Approved / Queue as QUEUED',
+                            'Agent issue marked as Resolved — moved automatically to Approved / Queue as QUEUED',
                           )
                         }
                         className="h-9 px-4 bg-orange-600 hover:!bg-orange-700 border-orange-600"
                       >
-                        Mark Resolved
+                        Mark as Resolved
                       </Button>
                     )}
                   </div>
@@ -989,11 +991,26 @@ export function JobDetailView({
                       ? 'Give Feedback (Raises User Issue · CHANGES_REQUESTED)'
                       : job.status === 'ISSUE'
                         ? 'Reply to Agent Issue (Moves to PENDING)'
-                        : 'Reply / Give More Feedback (Stays PENDING)'}
+                        : issue?.issueType === 'user'
+                          ? 'Reply / Ask Another Question (Stays PENDING)'
+                          : 'Reply / Give More Feedback (Stays PENDING)'}
                   </label>
                   <span className="text-[11px] text-slate-500">Ctrl/⌘ + Enter to send</span>
                 </div>
                 <div className="p-3 sm:p-4 space-y-3">
+                  {job.status === 'PENDING' && issue?.issueType === 'user' && (
+                    <p
+                      className={`text-xs m-0 px-3 py-2 rounded-md border ${
+                        lastThreadMessage?.sender === 'agent'
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                          : 'bg-slate-50 border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      {lastThreadMessage?.sender === 'agent'
+                        ? 'The Agent replied above. Review the changes/message, then either Mark as Resolved or ask another question / request more changes below.'
+                        : 'Waiting for the Agent to pick up and reply. You can still add another note below or mark the issue as resolved.'}
+                    </p>
+                  )}
                   <TextArea
                     id="user-feedback-composer"
                     rows={3}
@@ -1004,46 +1021,80 @@ export function JobDetailView({
                     placeholder={
                       job.status === 'FILTERED'
                         ? 'Request changes to the CV, motivation letter, or AI modifications...'
-                        : 'Write your reply or additional instructions for the agent...'
+                        : job.status === 'PENDING' && issue?.issueType === 'user'
+                          ? 'Ask another question or describe any further changes needed...'
+                          : 'Write your reply or additional instructions for the agent...'
                     }
                   />
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <span className="text-xs text-slate-500">
                       {job.status === 'FILTERED'
                         ? 'Sending feedback moves this job to Issues as a green User Issue (CHANGES_REQUESTED).'
-                        : 'Sending a reply notifies the Agent and keeps/moves this job to PENDING.'}
+                        : job.status === 'PENDING' && issue?.issueType === 'user'
+                          ? 'Sending a reply notifies the Agent so they can pick it up and respond again.'
+                          : 'Sending a reply notifies the Agent and keeps/moves this job to PENDING.'}
                     </span>
-                    <Button
-                      type="primary"
-                      icon={<Send className="h-4 w-4" aria-hidden="true" />}
-                      loading={busyAction === 'user-send'}
-                      disabled={!commentText.trim() || Boolean(busyAction)}
-                      onClick={async () => {
-                        const trimmed = commentText.trim();
-                        if (!trimmed) return;
-                        if (job.status === 'FILTERED' && onGiveFeedback) {
-                          const ok = await runAction(
-                            'user-send',
-                            () => onGiveFeedback(job.id, trimmed),
-                            'Feedback sent — User Issue created in Issues (CHANGES_REQUESTED)',
-                          );
-                          if (ok) setCommentText('');
-                        } else if (
-                          (job.status === 'ISSUE' || job.status === 'PENDING') &&
-                          onReplyUserIssue
-                        ) {
-                          const ok = await runAction(
-                            'user-send',
-                            () => onReplyUserIssue(job.id, trimmed),
-                            'Reply sent to Agent — status set to PENDING',
-                          );
-                          if (ok) setCommentText('');
+                    <div className="flex flex-wrap items-center gap-2">
+                      {userCanResolve && onResolveIssue && (
+                        <Button
+                          type="primary"
+                          icon={<CheckCircle2 className="h-4 w-4" aria-hidden="true" />}
+                          loading={busyAction === 'resolve-user'}
+                          disabled={Boolean(busyAction)}
+                          onClick={() =>
+                            void runAction(
+                              'resolve-user',
+                              () => onResolveIssue(job.id, 'user'),
+                              'Issue marked as Resolved — moved automatically to Approved / Queue as QUEUED',
+                            )
+                          }
+                          className="h-9 px-4 bg-emerald-700 hover:!bg-emerald-800 whitespace-nowrap"
+                        >
+                          Mark as Resolved
+                        </Button>
+                      )}
+                      <Button
+                        type={userCanResolve ? 'default' : 'primary'}
+                        icon={
+                          job.status === 'PENDING' && issue?.issueType === 'user' ? (
+                            <HelpCircle className="h-4 w-4" aria-hidden="true" />
+                          ) : (
+                            <Send className="h-4 w-4" aria-hidden="true" />
+                          )
                         }
-                      }}
-                      className="h-9 px-5 whitespace-nowrap"
-                    >
-                      {job.status === 'FILTERED' ? 'Give feedback' : 'Send reply'}
-                    </Button>
+                        loading={busyAction === 'user-send'}
+                        disabled={!commentText.trim() || Boolean(busyAction)}
+                        onClick={async () => {
+                          const trimmed = commentText.trim();
+                          if (!trimmed) return;
+                          if (job.status === 'FILTERED' && onGiveFeedback) {
+                            const ok = await runAction(
+                              'user-send',
+                              () => onGiveFeedback(job.id, trimmed),
+                              'Feedback sent — User Issue created in Issues (CHANGES_REQUESTED)',
+                            );
+                            if (ok) setCommentText('');
+                          } else if (
+                            (job.status === 'ISSUE' || job.status === 'PENDING') &&
+                            onReplyUserIssue
+                          ) {
+                            const ok = await runAction(
+                              'user-send',
+                              () => onReplyUserIssue(job.id, trimmed),
+                              'Reply sent to Agent — status set to PENDING',
+                            );
+                            if (ok) setCommentText('');
+                          }
+                        }}
+                        className="h-9 px-5 whitespace-nowrap"
+                      >
+                        {job.status === 'FILTERED'
+                          ? 'Give feedback'
+                          : job.status === 'PENDING' && issue?.issueType === 'user'
+                            ? 'Send reply / Ask question'
+                            : 'Send reply'}
+                      </Button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1051,81 +1102,108 @@ export function JobDetailView({
 
           {/* Agent Composer when WORKING on an issue */}
           {actor === 'agent' && job.status === 'WORKING' && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="rounded-lg border border-slate-300 bg-white overflow-hidden">
-                <div className="px-4 py-2 bg-[#F8FAFC] border-b border-slate-200 text-xs font-semibold text-slate-800">
-                  Edit Files &amp; Reply (Moves to PENDING)
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="rounded-lg border border-slate-300 bg-white overflow-hidden">
+                  <div className="px-4 py-2 bg-[#F8FAFC] border-b border-slate-200 text-xs font-semibold text-slate-800">
+                    Edit Files &amp; Reply (Moves to PENDING)
+                  </div>
+                  <div className="p-3 sm:p-4 space-y-3">
+                    <TextArea
+                      rows={3}
+                      value={commentText}
+                      disabled={Boolean(busyAction)}
+                      maxLength={LIMITS.maxIssueMessage}
+                      onChange={(e) => setCommentText(e.target.value)}
+                      placeholder="Confirm you fixed the issue or summarize the edits made to the documents/AI modifications..."
+                    />
+                    <Button
+                      type="primary"
+                      icon={<Send className="h-4 w-4" aria-hidden="true" />}
+                      loading={busyAction === 'agent-changes'}
+                      disabled={!commentText.trim() || Boolean(busyAction) || !onReplyAgentChanges}
+                      onClick={async () => {
+                        if (!onReplyAgentChanges) return;
+                        const ok = await runAction(
+                          'agent-changes',
+                          () =>
+                            onReplyAgentChanges(
+                              job.id,
+                              commentText,
+                              editableDocs,
+                              editableAiMods,
+                            ),
+                          'Reply & edits saved — sent to User (status moved to PENDING)',
+                        );
+                        if (ok) setCommentText('');
+                      }}
+                      className="h-9 px-4"
+                    >
+                      Edit files &amp; reply
+                    </Button>
+                  </div>
                 </div>
-                <div className="p-3 sm:p-4 space-y-3">
-                  <TextArea
-                    rows={3}
-                    value={commentText}
-                    disabled={Boolean(busyAction)}
-                    maxLength={LIMITS.maxIssueMessage}
-                    onChange={(e) => setCommentText(e.target.value)}
-                    placeholder="Summarize the edits made to the documents/AI modifications..."
-                  />
-                  <Button
-                    type="primary"
-                    icon={<Send className="h-4 w-4" aria-hidden="true" />}
-                    loading={busyAction === 'agent-changes'}
-                    disabled={!commentText.trim() || Boolean(busyAction) || !onReplyAgentChanges}
-                    onClick={async () => {
-                      if (!onReplyAgentChanges) return;
-                      const ok = await runAction(
-                        'agent-changes',
-                        () =>
-                          onReplyAgentChanges(
-                            job.id,
-                            commentText,
-                            editableDocs,
-                            editableAiMods,
-                          ),
-                        'Files & reply saved — status moved to PENDING',
-                      );
-                      if (ok) setCommentText('');
-                    }}
-                    className="h-9 px-4"
-                  >
-                    Edit files &amp; reply
-                  </Button>
+
+                <div className="rounded-lg border border-slate-300 bg-white overflow-hidden">
+                  <div className="px-4 py-2 bg-[#F8FAFC] border-b border-slate-200 text-xs font-semibold text-slate-800">
+                    Ask Another Question (Moves to PENDING)
+                  </div>
+                  <div className="p-3 sm:p-4 space-y-3">
+                    <TextArea
+                      rows={3}
+                      value={agentQuestionText}
+                      disabled={Boolean(busyAction)}
+                      maxLength={LIMITS.maxIssueMessage}
+                      onChange={(e) => setAgentQuestionText(e.target.value)}
+                      placeholder="Ask the user for clarification or missing details..."
+                    />
+                    <Button
+                      icon={<HelpCircle className="h-4 w-4" aria-hidden="true" />}
+                      loading={busyAction === 'agent-question'}
+                      disabled={
+                        !agentQuestionText.trim() || Boolean(busyAction) || !onAskAgentQuestion
+                      }
+                      onClick={async () => {
+                        if (!onAskAgentQuestion) return;
+                        const ok = await runAction(
+                          'agent-question',
+                          () => onAskAgentQuestion(job.id, agentQuestionText),
+                          'Question sent to User — status moved to PENDING',
+                        );
+                        if (ok) setAgentQuestionText('');
+                      }}
+                      className="h-9 px-4"
+                    >
+                      Ask another question
+                    </Button>
+                  </div>
                 </div>
               </div>
 
-              <div className="rounded-lg border border-slate-300 bg-white overflow-hidden">
-                <div className="px-4 py-2 bg-[#F8FAFC] border-b border-slate-200 text-xs font-semibold text-slate-800">
-                  Ask Another Question (Moves to PENDING)
-                </div>
-                <div className="p-3 sm:p-4 space-y-3">
-                  <TextArea
-                    rows={3}
-                    value={agentQuestionText}
-                    disabled={Boolean(busyAction)}
-                    maxLength={LIMITS.maxIssueMessage}
-                    onChange={(e) => setAgentQuestionText(e.target.value)}
-                    placeholder="Ask the user for clarification or missing details..."
-                  />
+              {agentCanResolve && onResolveIssue && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-orange-200 bg-orange-50/40 px-4 py-3">
+                  <span className="text-xs text-orange-900">
+                    User replied to this Agent issue — if everything looks good, you can resolve it
+                    now to move the job back to Approved / Queue.
+                  </span>
                   <Button
-                    icon={<HelpCircle className="h-4 w-4" aria-hidden="true" />}
-                    loading={busyAction === 'agent-question'}
-                    disabled={
-                      !agentQuestionText.trim() || Boolean(busyAction) || !onAskAgentQuestion
+                    type="primary"
+                    icon={<CheckCircle2 className="h-4 w-4" aria-hidden="true" />}
+                    loading={busyAction === 'resolve-agent'}
+                    disabled={Boolean(busyAction)}
+                    onClick={() =>
+                      void runAction(
+                        'resolve-agent',
+                        () => onResolveIssue(job.id, 'agent'),
+                        'Agent issue marked as Resolved — moved automatically to Approved / Queue as QUEUED',
+                      )
                     }
-                    onClick={async () => {
-                      if (!onAskAgentQuestion) return;
-                      const ok = await runAction(
-                        'agent-question',
-                        () => onAskAgentQuestion(job.id, agentQuestionText),
-                        'Question sent to User — status moved to PENDING',
-                      );
-                      if (ok) setAgentQuestionText('');
-                    }}
-                    className="h-9 px-4"
+                    className="h-9 px-4 bg-orange-600 hover:!bg-orange-700 border-orange-600 whitespace-nowrap"
                   >
-                    Ask another question
+                    Mark as Resolved
                   </Button>
                 </div>
-              </div>
+              )}
             </div>
           )}
         </section>
@@ -1345,12 +1423,10 @@ export function JobDetailView({
           )}
         </section>
 
-        {/* Agent: Push Employer Email Status Update (when in QUEUED, PROCESSING, or COMPLETED) */}
+        {/* Agent: Push Employer Email Status Update (only after application is COMPLETED) */}
         {actor === 'agent' &&
           onPushUpdate &&
-          (job.status === 'QUEUED' ||
-            job.status === 'PROCESSING' ||
-            job.status === 'COMPLETED') && (
+          job.status === 'COMPLETED' && (
             <section className="space-y-4 pt-7 border-t border-slate-200">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>

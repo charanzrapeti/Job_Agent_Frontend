@@ -236,21 +236,33 @@ export function UserPortal() {
 
   const issueJobs = useMemo(() => {
     const rank: Record<string, number> = {
-      ISSUE: 0,
-      PENDING: 1,
+      PENDING: 0,
+      ISSUE: 1,
       WORKING: 2,
       CHANGES_REQUESTED: 3,
+    };
+    const latestActivityMs = (j: JobRecord): number => {
+      const candidates = [
+        j.updatedAt,
+        j.issue?.lastAgentMessageAt,
+        j.issue?.lastUserReplyAt,
+        j.issue?.workingAt,
+      ];
+      let maxMs = 0;
+      for (const iso of candidates) {
+        if (!iso) continue;
+        const ms = Date.parse(iso);
+        if (Number.isFinite(ms) && ms > maxMs) maxMs = ms;
+      }
+      return maxMs;
     };
     return jobs
       .filter((j) => getJobTabForStatus(j.status) === 'issues')
       .sort((a, b) => {
-        const aUnread = Boolean(a.issue?.hasUnreadForUser);
-        const bUnread = Boolean(b.issue?.hasUnreadForUser);
-        if (aUnread !== bUnread) return aUnread ? -1 : 1;
         const ra = rank[a.status] ?? 9;
         const rb = rank[b.status] ?? 9;
         if (ra !== rb) return ra - rb;
-        return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+        return latestActivityMs(b) - latestActivityMs(a);
       });
   }, [jobs]);
 
@@ -747,7 +759,8 @@ export function UserPortal() {
               <span className="font-semibold text-emerald-700">Green = Raised by User</span> (only
               User resolves in PENDING) ·{' '}
               <span className="font-semibold text-orange-700">Orange = Raised by Agent</span> (only
-              Agent resolves in WORKING).
+              Agent resolves in WORKING). Sorted by PENDING first (most recent), then ISSUE, WORKING,
+              and CHANGES_REQUESTED.
             </p>
           </div>
 

@@ -21,7 +21,6 @@ import {
   Play,
   Plus,
   Trash2,
-  Wrench,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { DOCUMENT_CATEGORY_OPTIONS } from '../store/seedData';
@@ -576,41 +575,15 @@ export function AgentPortal() {
     {
       title: '',
       key: 'actions',
-      width: 200,
+      width: 110,
       align: 'right',
       render: (_: unknown, record: JobRecord) => (
-        <div className="inline-flex items-center justify-end gap-2">
-          {(record.status === 'CHANGES_REQUESTED' || record.status === 'PENDING') && (
-            <Button
-              type="primary"
-              size="small"
-              icon={<Wrench className="h-3.5 w-3.5" aria-hidden="true" />}
-              loading={busyRowId === record.id}
-              onClick={async () => {
-                setBusyRowId(record.id);
-                try {
-                  const ok = await pickUpIssue(record.id);
-                  if (ok) {
-                    message.success('Picked up issue — status is now WORKING');
-                    setSubView({ mode: 'detail', jobId: record.id });
-                  }
-                } finally {
-                  setBusyRowId(null);
-                }
-              }}
-              className="h-9 px-3 whitespace-nowrap"
-            >
-              Pick up
-            </Button>
-          )}
-          <Button
-            type={record.status === 'WORKING' ? 'primary' : 'default'}
-            onClick={() => setSubView({ mode: 'detail', jobId: record.id })}
-            className="h-9 px-4 whitespace-nowrap"
-          >
-            {record.status === 'WORKING' ? 'Work on Issue' : 'View'}
-          </Button>
-        </div>
+        <Button
+          onClick={() => setSubView({ mode: 'detail', jobId: record.id })}
+          className="h-9 px-4 whitespace-nowrap"
+        >
+          View
+        </Button>
       ),
     },
   ];

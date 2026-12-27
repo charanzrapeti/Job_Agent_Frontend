@@ -24,6 +24,7 @@ export interface FirestoreErrorInfo {
       email?: string | null;
     }[];
   };
+  diagnostics?: Record<string, unknown>;
 }
 
 export function isQuotaExceededError(error: unknown): boolean {
@@ -39,6 +40,7 @@ export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null,
+  diagnostics?: Record<string, unknown>,
 ): never {
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
@@ -56,6 +58,7 @@ export function handleFirestoreError(
     },
     operationType,
     path,
+    ...(diagnostics ? { diagnostics } : {}),
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
