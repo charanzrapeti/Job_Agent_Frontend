@@ -14,7 +14,7 @@ export const LIMITS = {
   maxLocation: 160,
   maxWorkMode: 80,
   maxPostedDate: 10,
-  maxDescription: 20000,
+  maxDescription: 100000,
   maxAiModifications: 10000,
   maxHumanInputs: 10000,
   maxDocumentsPerJob: 10,
@@ -24,6 +24,7 @@ export const LIMITS = {
   maxUpdateSummary: 2000,
   maxIssueMessage: 5000,
   maxIssueReply: 5000,
+  maxIssueMessages: 100,
   maxSerialNumber: 1000000,
 } as const;
 
@@ -34,9 +35,12 @@ export function truncate(value: string | undefined, max: number): string {
 export function normalizeSafeUrl(raw: string | undefined): string {
   const trimmed = (raw ?? '').trim();
   if (!trimmed) return '';
-  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const schemeMatch = /^(https?):\/\//i.exec(trimmed);
+  const withScheme = schemeMatch
+    ? `${schemeMatch[1].toLowerCase()}://${trimmed.slice(schemeMatch[0].length)}`
+    : `https://${trimmed}`;
   if (withScheme.length > LIMITS.maxUrl) return '';
-  if (!/^https?:\/\/.+/i.test(withScheme)) return '';
+  if (!/^https?:\/\/.+/.test(withScheme)) return '';
   return withScheme;
 }
 

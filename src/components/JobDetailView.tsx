@@ -1,15 +1,41 @@
-import { useEffect, useRef, useState } from 'react';
-import { App, Button, Input, Popconfirm } from 'antd';
-import { ArrowLeft, Check, Copy, ExternalLink } from 'lucide-react';
-import { DOCUMENT_CATEGORY_LABELS } from '../store/seedData';
+import { useEffect, useState } from 'react';
+import { App, Button, Form, Input, Popconfirm, Select } from 'antd';
+import {
+  AlertCircle,
+  ArrowLeft,
+  Ban,
+  Bot,
+  Check,
+  CheckCircle2,
+  Copy,
+  ExternalLink,
+  HelpCircle,
+  Pencil,
+  Play,
+  Plus,
+  Send,
+  Trash2,
+  User as UserIcon,
+  Wrench,
+} from 'lucide-react';
+import { DOCUMENT_CATEGORY_LABELS, DOCUMENT_CATEGORY_OPTIONS } from '../store/seedData';
 import { LIMITS } from '../firebase/validators';
-import type { JobRecord } from '../types';
+import type {
+  JobDocumentInput,
+  JobRecord,
+  PushUpdateInput,
+  UpdateStatus,
+} from '../types';
 import { getDocumentIcon } from './MyDocumentsView';
 import {
   formatPostedLabel,
   formatSerial,
   formatTimestamp,
-  QueueStatusText,
+  getJobTabForStatus,
+  IssueRaiserBadge,
+  JOB_STATUS_META,
+  JOB_TAB_LABELS,
+  JobStatusText,
   UpdateStatusText,
 } from './StatusIndicator';
 
@@ -17,82 +43,144 @@ const { TextArea } = Input;
 
 interface JobDetailViewProps {
   job: JobRecord;
+  actor: 'user' | 'agent';
   onBack: () => void;
-  onSaveHumanInputs: (id: string, value: string) => Promise<boolean>;
-  onApprove: (id: string, humanInputs: string) => Promise<void>;
-  onReject: (id: string) => Promise<void>;
+  onEditJob?: (job: JobRecord) => void;
+  onApprove?: (id: string, humanInputs: string) => Promise<boolean>;
+  onReject?: (id: string) => Promise<boolean>;
+  onGiveFeedback?: (id: string, comment: string) => Promise<boolean>;
+  onPickUpQueuedJob?: (id: string) => Promise<boolean>;
+  onCompleteJob?: (id: string) => Promise<boolean>;
+  onRaiseAgentIssue?: (id: string, comment: string) => Promise<boolean>;
+  onPickUpIssue?: (id: string) => Promise<boolean>;
+  onReplyUserIssue?: (id: string, comment: string) => Promise<boolean>;
+  onReplyAgentChanges?: (
+    id: string,
+    comment: string,
+    documents?: JobDocumentInput[],
+    aiModifications?: string,
+  ) => Promise<boolean>;
+  onAskAgentQuestion?: (id: string, question: string) => Promise<boolean>;
+  onResolveIssue?: (id: string, actor: 'user' | 'agent') => Promise<boolean>;
+  onAbortIssue?: (id: string) => Promise<boolean>;
+  onSaveDocuments?: (
+    id: string,
+    documents: JobDocumentInput[],
+    aiModifications?: string,
+  ) => Promise<boolean>;
+  onPushUpdate?: (id: string, input: PushUpdateInput) => Promise<boolean>;
+  onMarkIssueSeen?: (id: string, viewer: 'user' | 'agent') => Promise<void>;
 }
+
+const MESSAGE_KIND_LABELS: Record<string, string> = {
+  feedback: 'User feedback · Raised User Issue',
+  issue_report: 'Agent blocker · Raised Agent Issue',
+  changes_reply: 'Agent updated files & replied',
+  question: 'Agent asked a question',
+  reply: 'User replied',
+  resolution: 'Status update',
+};
 
 export function JobDetailView({
   job,
+  actor,
   onBack,
-  onSaveHumanInputs,
+  onEditJob,
   onApprove,
   onReject,
+  onGiveFeedback,
+  onPickUpQueuedJob,
+  onCompleteJob,
+  onRaiseAgentIssue,
+  onPickUpIssue,
+  onReplyUserIssue,
+  onReplyAgentChanges,
+  onAskAgentQuestion,
+  onResolveIssue,
+  onAbortIssue,
+  onSaveDocuments,
+  onPushUpdate,
+  onMarkIssueSeen,
 }: JobDetailViewProps) {
   const { message } = App.useApp();
-  const [draftInputs, setDraftInputs] = useState(job.humanInputs);
-  const [saveState, setSaveState] = useState<'idle' | 'dirty' | 'saving' | 'saved'>('idle');
-  const [approving, setApproving] = useState(false);
-  const [rejecting, setRejecting] = useState(false);
-  const lastSavedRef = useRef(job.humanInputs);
-  const debounceTimerRef = useRef<number | null>(null);
 
-  // Sync remote changes only when user isn't actively editing unsaved text
-  useEffect(() => {
-    if (draftInputs === lastSavedRef.current) {
-      setDraftInputs(job.humanInputs);
-      lastSavedRef.current = job.humanInputs;
-    }
-  }, [job.id, job.humanInputs, draftInputs]);
+  const [commentText, setCommentText] = useState('');
+  const [agentIssueText, setAgentIssueText] = useState('');
+  const [agentQuestionText, setAgentQuestionText] = useState('');
+  const [editableAiMods, setEditableAiMods] = useState(job.aiModifications);
+  const [editableDocs, setEditableDocs] = useState<JobDocumentInput[]>(() =>
+    job.documents.map((d) => ({
+      id: d.id,
+      category: d.category,
+      title: d.title,
+      overleafUrl: d.overleafUrl,
+      description: d.description,
+    })),
+  );
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [updateForm] = Form.useForm<{
+    status: Exclude<UpdateStatus, 'waiting'>;
+    headline: string;
+    summary: string;
+  }>();
 
-  // Reset editor when navigating to a different job
+  // Reset local composers when navigating to another job or when job docs update remotely
   useEffect(() => {
-    setDraftInputs(job.humanInputs);
-    lastSavedRef.current = job.humanInputs;
-    setSaveState('idle');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    setCommentText('');
+    setAgentIssueText('');
+    setAgentQuestionText('');
   }, [job.id]);
 
-  const flushSave = async (value: string) => {
-    if (debounceTimerRef.current) {
-      window.clearTimeout(debounceTimerRef.current);
-      debounceTimerRef.current = null;
-    }
-    const trimmed = value.trim().slice(0, LIMITS.maxHumanInputs);
-    if (trimmed === lastSavedRef.current) {
-      setSaveState('idle');
+  useEffect(() => {
+    setEditableAiMods(job.aiModifications);
+    setEditableDocs(
+      job.documents.map((d) => ({
+        id: d.id,
+        category: d.category,
+        title: d.title,
+        overleafUrl: d.overleafUrl,
+        description: d.description,
+      })),
+    );
+  }, [job.id, job.aiModifications, job.documents]);
+
+  // Clear unread indicator when opening a job with an active/resolved issue thread
+  useEffect(() => {
+    if (!onMarkIssueSeen || !job.issue) return;
+    if (job.status === 'REJECTED' || job.status === 'ABORTED' || job.status === 'COMPLETED') {
       return;
     }
-    setSaveState('saving');
-    const ok = await onSaveHumanInputs(job.id, trimmed);
-    if (ok) {
-      lastSavedRef.current = trimmed;
-      setSaveState('saved');
-    } else {
-      setSaveState('dirty');
+    if (actor === 'user' && job.issue.hasUnreadForUser) {
+      void onMarkIssueSeen(job.id, 'user');
+    } else if (actor === 'agent' && job.issue.hasUnreadForAgent) {
+      void onMarkIssueSeen(job.id, 'agent');
     }
-  };
+  }, [actor, job.id, job.status, job.issue, onMarkIssueSeen]);
 
-  useEffect(() => {
-    return () => {
-      if (debounceTimerRef.current) {
-        window.clearTimeout(debounceTimerRef.current);
-      }
-    };
-  }, []);
+  const currentTab = getJobTabForStatus(job.status);
+  const tabDisplayLabel = currentTab ? JOB_TAB_LABELS[currentTab] : 'Archived';
+  const statusMeta = JOB_STATUS_META[job.status];
+  const issue = job.issue;
+  const threadMessages = issue?.messages ?? [];
+  const isCompleted = job.status === 'COMPLETED';
+  const isTerminal = job.status === 'REJECTED' || job.status === 'ABORTED' || isCompleted;
+  const isIssueTabStatus =
+    job.status === 'CHANGES_REQUESTED' ||
+    job.status === 'ISSUE' ||
+    job.status === 'PENDING' ||
+    job.status === 'WORKING';
 
-  const handleInputsChange = (value: string) => {
-    setDraftInputs(value);
-    setSaveState('dirty');
-    if (debounceTimerRef.current) {
-      window.clearTimeout(debounceTimerRef.current);
-    }
-    // Debounce writes (>= 1.2s) to protect daily Firestore write quota
-    debounceTimerRef.current = window.setTimeout(() => {
-      void flushSave(value);
-    }, 1200);
-  };
+  const canAgentEditDocs =
+    actor === 'agent' && (job.status === 'PROCESSING' || job.status === 'WORKING');
+
+  const userCanResolve =
+    actor === 'user' && job.status === 'PENDING' && issue?.issueType === 'user';
+
+  const agentCanResolve =
+    actor === 'agent' &&
+    job.status === 'WORKING' &&
+    issue?.issueType === 'agent' &&
+    Boolean(issue?.userRepliedToCurrentIssue);
 
   const handleCopyLink = async (url: string, label: string) => {
     if (!url) {
@@ -107,58 +195,78 @@ export function JobDetailView({
     }
   };
 
-  const handleApproveClick = async () => {
-    if (debounceTimerRef.current) {
-      window.clearTimeout(debounceTimerRef.current);
-      debounceTimerRef.current = null;
-    }
-    setApproving(true);
+  const runAction = async (key: string, fn: () => Promise<boolean>, successMsg: string) => {
+    setBusyAction(key);
     try {
-      await onApprove(job.id, draftInputs);
+      const ok = await fn();
+      if (ok) {
+        message.success(successMsg);
+        return true;
+      }
+      return false;
     } finally {
-      setApproving(false);
+      setBusyAction(null);
     }
   };
 
-  const handleRejectClick = async () => {
-    setRejecting(true);
-    try {
-      await onReject(job.id);
-    } finally {
-      setRejecting(false);
-    }
+  const handleUpdateEditableDoc = (index: number, patch: Partial<JobDocumentInput>) => {
+    setEditableDocs((prev) => prev.map((d, idx) => (idx === index ? { ...d, ...patch } : d)));
   };
 
-  const isFiltered = job.stage === 'filtered';
+  const handleAddEditableDoc = () => {
+    if (editableDocs.length >= LIMITS.maxDocumentsPerJob) {
+      message.warning(`Maximum ${LIMITS.maxDocumentsPerJob} documents per job.`);
+      return;
+    }
+    setEditableDocs((prev) => [
+      ...prev,
+      { category: 'others', title: '', overleafUrl: '', description: '' },
+    ]);
+  };
+
+  const handleRemoveEditableDoc = (index: number) => {
+    setEditableDocs((prev) => prev.filter((_, idx) => idx !== index));
+  };
 
   return (
     <div className="min-h-[calc(100vh-60px)] bg-white flex flex-col">
-      <div className="sticky top-[60px] z-20 bg-white/95 backdrop-blur border-b border-slate-200 px-4 sm:px-6 lg:px-10 h-14 flex items-center justify-between gap-4">
+      {/* Sticky Top Bar */}
+      <div className="sticky top-[60px] z-20 bg-white/95 backdrop-blur border-b border-slate-200 px-4 sm:px-6 lg:px-10 h-14 flex items-center justify-between gap-3 overflow-x-auto">
         <button
           type="button"
-          onClick={() => {
-            void flushSave(draftInputs);
-            onBack();
-          }}
+          onClick={onBack}
           className="inline-flex items-center gap-2 text-sm font-medium text-slate-600 hover:text-slate-900 transition-colors cursor-pointer whitespace-nowrap shrink-0 py-2"
         >
           <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>{isFiltered ? 'Back to Filtered Jobs' : 'Back to Jobs'}</span>
+          <span>Back to {tabDisplayLabel}</span>
         </button>
 
-        <div className="flex items-center gap-4 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0">
           <span className="font-mono-num text-xs text-slate-500 whitespace-nowrap">
             #{formatSerial(job.serialNumber)}
           </span>
-          {!isFiltered && <QueueStatusText status={job.queueStatus} />}
+          {issue && <IssueRaiserBadge issueType={issue.issueType} />}
+          <JobStatusText status={job.status} boxed />
         </div>
       </div>
 
-      <article className="flex-1 w-full max-w-[820px] mx-auto px-4 sm:px-6 lg:px-10 py-8 sm:py-10 space-y-9">
-        <section className="space-y-2.5 pb-6 border-b border-slate-200">
+      <article className="flex-1 w-full max-w-[860px] mx-auto px-4 sm:px-6 lg:px-10 py-8 sm:py-10 space-y-8">
+        {/* Header Metadata */}
+        <section className="space-y-3 pb-6 border-b border-slate-200">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-500">
+              Tab: <strong className="text-slate-800">{tabDisplayLabel}</strong> ·{' '}
+              {statusMeta.subtitle}
+            </span>
+            <span className="font-mono-num text-xs text-slate-400">
+              Updated {formatTimestamp(job.updatedAt)}
+            </span>
+          </div>
+
           <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 m-0 leading-tight">
             {job.title}
           </h1>
+
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-slate-500">
             <span>{job.company}</span>
             <span aria-hidden="true">·</span>
@@ -174,6 +282,7 @@ export function JobDetailView({
               </>
             )}
           </div>
+
           {job.applicationUrl && (
             <div className="pt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
               <span className="text-slate-500 shrink-0">Application Link:</span>
@@ -188,36 +297,551 @@ export function JobDetailView({
               </a>
             </div>
           )}
-        </section>
 
-        {!isFiltered && (
-          <section className="bg-[#F8FAFC] border border-slate-200 rounded-lg p-5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <span className="text-xs font-medium text-slate-500">Queue Status</span>
-                <QueueStatusText status={job.queueStatus} />
-              </div>
-              {job.approvedAt && (
-                <span className="font-mono-num text-xs text-slate-500">
-                  Approved {formatTimestamp(job.approvedAt)}
+          {(job.approvedAt || job.completedAt || job.rejectedAt || job.abortedAt) && (
+            <div className="pt-1 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono-num text-xs text-slate-500">
+              {job.approvedAt && <span>Approved {formatTimestamp(job.approvedAt)}</span>}
+              {job.completedAt && (
+                <span className="text-emerald-700">
+                  Completed {formatTimestamp(job.completedAt)}
                 </span>
               )}
+              {job.rejectedAt && <span className="text-red-700">Rejected {formatTimestamp(job.rejectedAt)}</span>}
+              {job.abortedAt && <span className="text-rose-700">Aborted {formatTimestamp(job.abortedAt)}</span>}
             </div>
-            {job.update.status !== 'waiting' && (
-              <div className="pt-3 border-t border-slate-200 space-y-1">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <UpdateStatusText status={job.update.status} />
-                  <span className="font-mono-num text-xs text-slate-500">
-                    {formatTimestamp(job.update.updatedAt)}
-                  </span>
-                </div>
-                <p className="text-sm font-medium text-slate-900 m-0">{job.update.headline}</p>
-                <p className="text-sm text-slate-600 m-0 leading-relaxed">{job.update.summary}</p>
+          )}
+        </section>
+
+        {/* Stage & Grouped User / Agent Actions Panel */}
+        <section
+          className={`rounded-xl border p-5 space-y-5 ${
+            isIssueTabStatus && issue
+              ? issue.issueType === 'user'
+                ? 'border-emerald-300 bg-emerald-50/35'
+                : 'border-orange-300 bg-orange-50/35'
+              : isCompleted
+                ? 'border-emerald-200 bg-emerald-50/40'
+                : isTerminal
+                  ? 'border-red-200 bg-red-50/40'
+                  : 'border-slate-200 bg-[#F8FAFC]'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Current Stage
+              </span>
+              <JobStatusText status={job.status} boxed />
+              {issue && <IssueRaiserBadge issueType={issue.issueType} />}
+            </div>
+            <span className="text-xs text-slate-500">
+              Viewing as <strong>{actor === 'user' ? 'User' : 'Agent'}</strong>
+            </span>
+          </div>
+
+          {isTerminal ? (
+            isCompleted ? (
+              <div className="rounded-lg border border-emerald-200 bg-white px-4 py-3 text-sm text-emerald-800">
+                <strong>COMPLETED</strong> — the job application has been completed and moved to the{' '}
+                <strong>Completed</strong> tab.
               </div>
-            )}
+            ) : (
+              <div className="rounded-lg border border-red-200 bg-white px-4 py-3 text-sm text-red-800">
+                <strong>{job.status}</strong> is a terminal end state. No further actions are
+                allowed for either User or Agent.
+              </div>
+            )
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {/* USER ACTIONS GROUP */}
+              <div
+                className={`rounded-lg border p-4 space-y-3 bg-white ${
+                  actor === 'user' ? 'border-indigo-300' : 'border-slate-200 opacity-85'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-700">
+                    <UserIcon className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
+                    <span>User Actions</span>
+                  </span>
+                  {actor !== 'user' && (
+                    <span className="text-[11px] text-slate-400">User portal only</span>
+                  )}
+                </div>
+
+                {job.status === 'FILTERED' && (
+                  <div className="space-y-3">
+                    <ul className="text-xs text-slate-600 space-y-1 m-0 pl-4 list-disc">
+                      <li>
+                        <strong>Approve</strong> → <code>QUEUED</code> (Approved / Queue tab)
+                      </li>
+                      <li>
+                        <strong>Give feedback</strong> → <code>CHANGES_REQUESTED</code> (Issues tab ·
+                        User issue)
+                      </li>
+                      <li>
+                        <strong>Reject</strong> → <code>REJECTED</code> (End of cycle)
+                      </li>
+                    </ul>
+                    {actor === 'user' && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {onApprove && (
+                          <Button
+                            type="primary"
+                            icon={<Check className="h-4 w-4" aria-hidden="true" />}
+                            loading={busyAction === 'approve'}
+                            disabled={Boolean(busyAction)}
+                            onClick={() =>
+                              void runAction(
+                                'approve',
+                                () => onApprove(job.id, commentText.trim() || job.humanInputs),
+                                'Approved — moved to Approved / Queue as QUEUED',
+                              )
+                            }
+                            className="h-9 px-4"
+                          >
+                            Approve
+                          </Button>
+                        )}
+                        {onReject && (
+                          <Popconfirm
+                            title="Reject this job?"
+                            description="Marks this job as REJECTED and removes it from Filtered (end of cycle)."
+                            okText="Reject"
+                            okButtonProps={{ danger: true, loading: busyAction === 'reject' }}
+                            onConfirm={() =>
+                              void runAction(
+                                'reject',
+                                () => onReject(job.id),
+                                'Job marked as REJECTED',
+                              )
+                            }
+                          >
+                            <Button
+                              danger
+                              loading={busyAction === 'reject'}
+                              disabled={Boolean(busyAction)}
+                              className="h-9 px-4"
+                            >
+                              Reject
+                            </Button>
+                          </Popconfirm>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {(job.status === 'QUEUED' || job.status === 'PROCESSING') && (
+                  <p className="text-xs text-slate-500 m-0">
+                    No user actions available while this job is{' '}
+                    <strong>{job.status}</strong> in Approved / Queue.
+                  </p>
+                )}
+
+                {job.status === 'CHANGES_REQUESTED' && (
+                  <div className="space-y-3">
+                    <p className="text-xs text-slate-600 m-0">
+                      Waiting for Agent to pick up your feedback. You may still{' '}
+                      <strong>Abort</strong> → <code>ABORTED</code> (End of cycle).
+                    </p>
+                    {actor === 'user' && onAbortIssue && (
+                      <Popconfirm
+                        title="Abort this issue?"
+                        description="Marks this job as ABORTED and closes the issue (end of cycle)."
+                        okText="Abort Issue"
+                        okButtonProps={{ danger: true, loading: busyAction === 'abort' }}
+                        onConfirm={() =>
+                          void runAction(
+                            'abort',
+                            () => onAbortIssue(job.id),
+                            'Issue aborted — status set to ABORTED',
+                          )
+                        }
+                      >
+                        <Button
+                          danger
+                          icon={<Ban className="h-4 w-4" aria-hidden="true" />}
+                          loading={busyAction === 'abort'}
+                          disabled={Boolean(busyAction)}
+                          className="h-9 px-4"
+                        >
+                          Abort
+                        </Button>
+                      </Popconfirm>
+                    )}
+                  </div>
+                )}
+
+                {job.status === 'ISSUE' && (
+                  <div className="space-y-3">
+                    <ul className="text-xs text-slate-600 space-y-1 m-0 pl-4 list-disc">
+                      <li>
+                        <strong>Reply / Give feedback</strong> → <code>PENDING</code> (Issues tab)
+                      </li>
+                      <li>
+                        <strong>Abort</strong> → <code>ABORTED</code> (End of cycle)
+                      </li>
+                    </ul>
+                    <p className="text-[11px] text-orange-800 m-0">
+                      Only the Agent can mark an Agent Issue resolved after reading your reply.
+                    </p>
+                    {actor === 'user' && onAbortIssue && (
+                      <Popconfirm
+                        title="Abort this issue?"
+                        description="Marks this job as ABORTED and closes the issue (end of cycle)."
+                        okText="Abort Issue"
+                        okButtonProps={{ danger: true, loading: busyAction === 'abort' }}
+                        onConfirm={() =>
+                          void runAction(
+                            'abort',
+                            () => onAbortIssue(job.id),
+                            'Issue aborted — status set to ABORTED',
+                          )
+                        }
+                      >
+                        <Button
+                          danger
+                          icon={<Ban className="h-4 w-4" aria-hidden="true" />}
+                          loading={busyAction === 'abort'}
+                          disabled={Boolean(busyAction)}
+                          className="h-9 px-4"
+                        >
+                          Abort
+                        </Button>
+                      </Popconfirm>
+                    )}
+                  </div>
+                )}
+
+                {job.status === 'PENDING' && (
+                  <div className="space-y-3">
+                    <ul className="text-xs text-slate-600 space-y-1 m-0 pl-4 list-disc">
+                      <li>
+                        <strong>Reply / Give more feedback</strong> → stays <code>PENDING</code>
+                      </li>
+                      {issue?.issueType === 'user' ? (
+                        <li>
+                          <strong>Mark Resolved</strong> (User issue only) → <code>RESOLVED</code>{' '}
+                          → auto-moves to <code>QUEUED</code>
+                        </li>
+                      ) : (
+                        <li className="text-orange-800">
+                          Agent issue: only the Agent can mark this resolved after reviewing your
+                          reply.
+                        </li>
+                      )}
+                      <li>
+                        <strong>Abort</strong> → <code>ABORTED</code> (End of cycle)
+                      </li>
+                    </ul>
+                    {actor === 'user' && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {userCanResolve && onResolveIssue && (
+                          <Button
+                            type="primary"
+                            icon={<CheckCircle2 className="h-4 w-4" aria-hidden="true" />}
+                            loading={busyAction === 'resolve-user'}
+                            disabled={Boolean(busyAction)}
+                            onClick={() =>
+                              void runAction(
+                                'resolve-user',
+                                () => onResolveIssue(job.id, 'user'),
+                                'Issue marked Resolved — moved automatically to Approved / Queue as QUEUED',
+                              )
+                            }
+                            className="h-9 px-4 bg-emerald-700 hover:!bg-emerald-800"
+                          >
+                            Mark Resolved
+                          </Button>
+                        )}
+                        {onAbortIssue && (
+                          <Popconfirm
+                            title="Abort this issue?"
+                            description="Marks this job as ABORTED and closes the issue (end of cycle)."
+                            okText="Abort Issue"
+                            okButtonProps={{ danger: true, loading: busyAction === 'abort' }}
+                            onConfirm={() =>
+                              void runAction(
+                                'abort',
+                                () => onAbortIssue(job.id),
+                                'Issue aborted — status set to ABORTED',
+                              )
+                            }
+                          >
+                            <Button
+                              danger
+                              icon={<Ban className="h-4 w-4" aria-hidden="true" />}
+                              loading={busyAction === 'abort'}
+                              disabled={Boolean(busyAction)}
+                              className="h-9 px-4"
+                            >
+                              Abort
+                            </Button>
+                          </Popconfirm>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {job.status === 'WORKING' && (
+                  <div className="space-y-3">
+                    <p className="text-xs text-slate-600 m-0">
+                      Agent is actively working on this issue. You may still <strong>Abort</strong>{' '}
+                      → <code>ABORTED</code> (End of cycle).
+                    </p>
+                    {actor === 'user' && onAbortIssue && (
+                      <Popconfirm
+                        title="Abort this issue?"
+                        description="Marks this job as ABORTED and closes the issue (end of cycle)."
+                        okText="Abort Issue"
+                        okButtonProps={{ danger: true, loading: busyAction === 'abort' }}
+                        onConfirm={() =>
+                          void runAction(
+                            'abort',
+                            () => onAbortIssue(job.id),
+                            'Issue aborted — status set to ABORTED',
+                          )
+                        }
+                      >
+                        <Button
+                          danger
+                          icon={<Ban className="h-4 w-4" aria-hidden="true" />}
+                          loading={busyAction === 'abort'}
+                          disabled={Boolean(busyAction)}
+                          className="h-9 px-4"
+                        >
+                          Abort
+                        </Button>
+                      </Popconfirm>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* AGENT ACTIONS GROUP */}
+              <div
+                className={`rounded-lg border p-4 space-y-3 bg-white ${
+                  actor === 'agent' ? 'border-indigo-300' : 'border-slate-200 opacity-85'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-700">
+                    <Bot className="h-3.5 w-3.5 text-slate-700" aria-hidden="true" />
+                    <span>Agent Actions</span>
+                  </span>
+                  {actor !== 'agent' && (
+                    <span className="text-[11px] text-slate-400">Agent portal only</span>
+                  )}
+                </div>
+
+                {job.status === 'FILTERED' && (
+                  <div className="space-y-3">
+                    <p className="text-xs text-slate-600 m-0">
+                      <strong>Edit Job / AI Modifications</strong> → stays{' '}
+                      <code>FILTERED</code>. Waiting for User Approve, Give feedback, or Reject.
+                    </p>
+                    {actor === 'agent' && onEditJob && (
+                      <Button
+                        icon={<Pencil className="h-4 w-4" aria-hidden="true" />}
+                        onClick={() => onEditJob(job)}
+                        className="h-9 px-4"
+                      >
+                        Edit Job &amp; AI Edits
+                      </Button>
+                    )}
+                  </div>
+                )}
+
+                {job.status === 'QUEUED' && (
+                  <div className="space-y-3">
+                    <p className="text-xs text-slate-600 m-0">
+                      <strong>Pick up job</strong> → <code>PROCESSING</code> (starts applying for
+                      the job in Approved / Queue).
+                    </p>
+                    {actor === 'agent' && onPickUpQueuedJob && (
+                      <Button
+                        type="primary"
+                        icon={<Play className="h-4 w-4" aria-hidden="true" />}
+                        loading={busyAction === 'pickup-job'}
+                        disabled={Boolean(busyAction)}
+                        onClick={() =>
+                          void runAction(
+                            'pickup-job',
+                            () => onPickUpQueuedJob(job.id),
+                            'Job picked up — status is now PROCESSING',
+                          )
+                        }
+                        className="h-9 px-4"
+                      >
+                        Pick up job
+                      </Button>
+                    )}
+                  </div>
+                )}
+
+                {job.status === 'PROCESSING' && (
+                  <div className="space-y-3">
+                    <ul className="text-xs text-slate-600 space-y-1 m-0 pl-4 list-disc">
+                      <li>
+                        <strong>Completed</strong> → <code>COMPLETED</code> (Application submitted
+                        · moves to Completed tab)
+                      </li>
+                      <li>
+                        <strong>Raise issue</strong> → <code>ISSUE</code> (Issues tab · Agent
+                        issue, orange)
+                      </li>
+                    </ul>
+                    {actor === 'agent' && (
+                      <div className="space-y-3 pt-1">
+                        {onCompleteJob && (
+                          <Button
+                            type="primary"
+                            icon={<CheckCircle2 className="h-4 w-4" aria-hidden="true" />}
+                            loading={busyAction === 'complete-job'}
+                            disabled={Boolean(busyAction)}
+                            onClick={() =>
+                              void runAction(
+                                'complete-job',
+                                () => onCompleteJob(job.id),
+                                'Application marked Completed — moved to Completed tab',
+                              )
+                            }
+                            className="h-9 px-4 bg-emerald-600 hover:!bg-emerald-700 border-emerald-600"
+                          >
+                            Completed
+                          </Button>
+                        )}
+                        {onRaiseAgentIssue && (
+                          <div className="space-y-2 pt-2 border-t border-slate-100">
+                            <TextArea
+                              rows={2}
+                              value={agentIssueText}
+                              maxLength={LIMITS.maxIssueMessage}
+                              onChange={(e) => setAgentIssueText(e.target.value)}
+                              placeholder="Describe the blocker or missing detail needed from the User..."
+                            />
+                            <Button
+                              danger
+                              type="primary"
+                              icon={<AlertCircle className="h-4 w-4" aria-hidden="true" />}
+                              loading={busyAction === 'raise-issue'}
+                              disabled={!agentIssueText.trim() || Boolean(busyAction)}
+                              onClick={async () => {
+                                const ok = await runAction(
+                                  'raise-issue',
+                                  () => onRaiseAgentIssue(job.id, agentIssueText),
+                                  'Agent issue raised — moved to Issues as ISSUE',
+                                );
+                                if (ok) setAgentIssueText('');
+                              }}
+                              className="h-9 px-4 bg-orange-600 hover:!bg-orange-700 border-orange-600"
+                            >
+                              Raise issue
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {(job.status === 'CHANGES_REQUESTED' || job.status === 'PENDING') && (
+                  <div className="space-y-3">
+                    <p className="text-xs text-slate-600 m-0">
+                      <strong>Pick up</strong> → <code>WORKING</code> (starts working on this
+                      issue conversation).
+                    </p>
+                    {actor === 'agent' && onPickUpIssue && (
+                      <Button
+                        type="primary"
+                        icon={<Wrench className="h-4 w-4" aria-hidden="true" />}
+                        loading={busyAction === 'pickup-issue'}
+                        disabled={Boolean(busyAction)}
+                        onClick={() =>
+                          void runAction(
+                            'pickup-issue',
+                            () => onPickUpIssue(job.id),
+                            'Issue picked up — status is now WORKING',
+                          )
+                        }
+                        className="h-9 px-4"
+                      >
+                        Pick up
+                      </Button>
+                    )}
+                  </div>
+                )}
+
+                {job.status === 'ISSUE' && (
+                  <p className="text-xs text-slate-500 m-0">
+                    Waiting for User to reply to this Agent issue (<code>ISSUE</code> →{' '}
+                    <code>PENDING</code>) before you can resolve or work further.
+                  </p>
+                )}
+
+                {job.status === 'WORKING' && (
+                  <div className="space-y-3">
+                    <ul className="text-xs text-slate-600 space-y-1 m-0 pl-4 list-disc">
+                      <li>
+                        <strong>Edit files &amp; Reply</strong> → <code>PENDING</code> (Issues tab)
+                      </li>
+                      <li>
+                        <strong>Ask another question</strong> → <code>PENDING</code> (Issues tab)
+                      </li>
+                      {issue?.issueType === 'agent' ? (
+                        <li>
+                          <strong>Mark Resolved</strong> (Agent issue only, after reading user
+                          reply) → <code>RESOLVED</code> → auto-moves to <code>QUEUED</code>
+                        </li>
+                      ) : (
+                        <li className="text-emerald-800">
+                          User issue: only the User can mark this resolved after reviewing your
+                          changes.
+                        </li>
+                      )}
+                    </ul>
+                    {actor === 'agent' && agentCanResolve && onResolveIssue && (
+                      <Button
+                        type="primary"
+                        icon={<CheckCircle2 className="h-4 w-4" aria-hidden="true" />}
+                        loading={busyAction === 'resolve-agent'}
+                        disabled={Boolean(busyAction)}
+                        onClick={() =>
+                          void runAction(
+                            'resolve-agent',
+                            () => onResolveIssue(job.id, 'agent'),
+                            'Agent issue marked Resolved — moved automatically to Approved / Queue as QUEUED',
+                          )
+                        }
+                        className="h-9 px-4 bg-orange-600 hover:!bg-orange-700 border-orange-600"
+                      >
+                        Mark Resolved
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Employer Updates Card (when present) */}
+        {job.update.status !== 'waiting' && (
+          <section className="bg-[#F8FAFC] border border-slate-200 rounded-lg p-5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <UpdateStatusText status={job.update.status} />
+              <span className="font-mono-num text-xs text-slate-500">
+                {formatTimestamp(job.update.updatedAt)}
+              </span>
+            </div>
+            <p className="text-sm font-medium text-slate-900 m-0">{job.update.headline}</p>
+            <p className="text-sm text-slate-600 m-0 leading-relaxed">{job.update.summary}</p>
           </section>
         )}
 
+        {/* Job Description */}
         <section className="space-y-3">
           <h2 className="font-display text-base font-semibold text-slate-900 m-0">
             Job Description
@@ -227,79 +851,431 @@ export function JobDetailView({
           </div>
         </section>
 
-        <section className="space-y-3 pt-7 border-t border-slate-200">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="font-display text-base font-semibold text-slate-900 m-0">
-              AI Modifications
-            </h2>
-            <span className="text-xs text-slate-500">Prepared by agent</span>
+        {/* AI Modifications + Single Conversational Thread */}
+        <section className="space-y-5 pt-7 border-t border-slate-200">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <h2 className="font-display text-base font-semibold text-slate-900 m-0">
+                AI Modifications &amp; Issue Conversation Thread
+              </h2>
+              <p className="text-xs text-slate-500 m-0">
+                Single continuous conversation per job shared live between User and Agent.
+              </p>
+            </div>
+            {issue && <IssueRaiserBadge issueType={issue.issueType} />}
           </div>
-          <div className="bg-[#F8FAFC] border border-slate-200 rounded-lg p-5 text-[14.5px] leading-relaxed text-slate-700 whitespace-pre-line">
-            {job.aiModifications || 'The AI agent has not listed modifications for this job yet.'}
+
+          {/* Proposed AI Modifications Baseline */}
+          <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+            <div className="px-4 py-2 bg-[#F8FAFC] border-b border-slate-200 flex items-center justify-between gap-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800">
+                <Bot className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
+                <span>AI Modifications</span>
+              </span>
+              <span className="text-slate-500">Prepared by Agent</span>
+            </div>
+            {canAgentEditDocs ? (
+              <div className="p-3 sm:p-4">
+                <TextArea
+                  rows={4}
+                  maxLength={LIMITS.maxAiModifications}
+                  value={editableAiMods}
+                  onChange={(e) => setEditableAiMods(e.target.value)}
+                  placeholder="Update AI modifications summary..."
+                />
+              </div>
+            ) : (
+              <div className="px-4 py-3 text-[14.5px] leading-relaxed text-slate-700 whitespace-pre-line break-words">
+                {job.aiModifications ||
+                  'The AI agent has not listed modifications for this job yet.'}
+              </div>
+            )}
           </div>
+
+          {/* Single Conversational Issue Thread */}
+          {threadMessages.length > 0 && (
+            <div
+              className={`rounded-xl border p-4 sm:p-5 space-y-4 ${
+                issue?.issueType === 'user'
+                  ? 'border-emerald-200 bg-emerald-50/20'
+                  : 'border-orange-200 bg-orange-50/20'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {issue && <IssueRaiserBadge issueType={issue.issueType} />}
+                  <span className="font-mono-num text-xs text-slate-500">
+                    {threadMessages.length} {threadMessages.length === 1 ? 'message' : 'messages'}
+                  </span>
+                </div>
+                {issue && (
+                  <span className="font-mono-num text-xs text-slate-500">
+                    Thread state: <strong>{issue.state}</strong>
+                  </span>
+                )}
+              </div>
+
+              <div className="relative space-y-3.5">
+                {threadMessages.map((entry, idx) => {
+                  const isUserMsg = entry.sender === 'user';
+                  const isResolution = entry.kind === 'resolution';
+                  return (
+                    <div key={entry.id || `jmsg-${idx}`} className="flex gap-3">
+                      <div
+                        className={`hidden sm:flex h-8 w-8 rounded-full border items-center justify-center shrink-0 mt-0.5 ${
+                          isResolution
+                            ? 'bg-slate-100 text-slate-700 border-slate-300'
+                            : isUserMsg
+                              ? 'bg-emerald-700 text-white border-emerald-700'
+                              : 'bg-orange-600 text-white border-orange-600'
+                        }`}
+                        aria-hidden="true"
+                      >
+                        {isResolution ? (
+                          <CheckCircle2 className="h-4 w-4" />
+                        ) : isUserMsg ? (
+                          <UserIcon className="h-4 w-4" />
+                        ) : (
+                          <Bot className="h-4 w-4" />
+                        )}
+                      </div>
+                      <div
+                        className={`flex-1 min-w-0 rounded-lg border bg-white overflow-hidden ${
+                          isResolution
+                            ? 'border-slate-300'
+                            : isUserMsg
+                              ? 'border-emerald-200'
+                              : 'border-orange-200'
+                        }`}
+                      >
+                        <div
+                          className={`px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs border-b ${
+                            isResolution
+                              ? 'bg-slate-50 border-slate-200'
+                              : isUserMsg
+                                ? 'bg-emerald-50/70 border-emerald-200/80'
+                                : 'bg-orange-50/70 border-orange-200/80'
+                          }`}
+                        >
+                          <span className="font-semibold text-slate-800">
+                            {MESSAGE_KIND_LABELS[entry.kind] ||
+                              (isUserMsg ? 'User' : 'Agent')}
+                          </span>
+                          <span className="font-mono-num text-slate-500">
+                            {formatTimestamp(entry.createdAt)}
+                          </span>
+                        </div>
+                        <div className="px-3.5 py-2.5 text-[14.5px] leading-relaxed text-slate-800 whitespace-pre-line break-words">
+                          {entry.body}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* User Composer: Give Feedback (FILTERED) or Reply (ISSUE / PENDING) */}
+          {actor === 'user' &&
+            (job.status === 'FILTERED' || job.status === 'ISSUE' || job.status === 'PENDING') && (
+              <div className="rounded-lg border border-slate-300 bg-white overflow-hidden">
+                <div className="px-4 py-2 bg-[#F8FAFC] border-b border-slate-200 flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="user-feedback-composer"
+                    className="text-xs font-semibold text-slate-800"
+                  >
+                    {job.status === 'FILTERED'
+                      ? 'Give Feedback (Raises User Issue · CHANGES_REQUESTED)'
+                      : job.status === 'ISSUE'
+                        ? 'Reply to Agent Issue (Moves to PENDING)'
+                        : 'Reply / Give More Feedback (Stays PENDING)'}
+                  </label>
+                  <span className="text-[11px] text-slate-500">Ctrl/⌘ + Enter to send</span>
+                </div>
+                <div className="p-3 sm:p-4 space-y-3">
+                  <TextArea
+                    id="user-feedback-composer"
+                    rows={3}
+                    value={commentText}
+                    disabled={Boolean(busyAction)}
+                    maxLength={LIMITS.maxIssueMessage}
+                    onChange={(e) => setCommentText(e.target.value)}
+                    placeholder={
+                      job.status === 'FILTERED'
+                        ? 'Request changes to the CV, motivation letter, or AI modifications...'
+                        : 'Write your reply or additional instructions for the agent...'
+                    }
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-xs text-slate-500">
+                      {job.status === 'FILTERED'
+                        ? 'Sending feedback moves this job to Issues as a green User Issue (CHANGES_REQUESTED).'
+                        : 'Sending a reply notifies the Agent and keeps/moves this job to PENDING.'}
+                    </span>
+                    <Button
+                      type="primary"
+                      icon={<Send className="h-4 w-4" aria-hidden="true" />}
+                      loading={busyAction === 'user-send'}
+                      disabled={!commentText.trim() || Boolean(busyAction)}
+                      onClick={async () => {
+                        const trimmed = commentText.trim();
+                        if (!trimmed) return;
+                        if (job.status === 'FILTERED' && onGiveFeedback) {
+                          const ok = await runAction(
+                            'user-send',
+                            () => onGiveFeedback(job.id, trimmed),
+                            'Feedback sent — User Issue created in Issues (CHANGES_REQUESTED)',
+                          );
+                          if (ok) setCommentText('');
+                        } else if (
+                          (job.status === 'ISSUE' || job.status === 'PENDING') &&
+                          onReplyUserIssue
+                        ) {
+                          const ok = await runAction(
+                            'user-send',
+                            () => onReplyUserIssue(job.id, trimmed),
+                            'Reply sent to Agent — status set to PENDING',
+                          );
+                          if (ok) setCommentText('');
+                        }
+                      }}
+                      className="h-9 px-5 whitespace-nowrap"
+                    >
+                      {job.status === 'FILTERED' ? 'Give feedback' : 'Send reply'}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+          {/* Agent Composer when WORKING on an issue */}
+          {actor === 'agent' && job.status === 'WORKING' && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="rounded-lg border border-slate-300 bg-white overflow-hidden">
+                <div className="px-4 py-2 bg-[#F8FAFC] border-b border-slate-200 text-xs font-semibold text-slate-800">
+                  Edit Files &amp; Reply (Moves to PENDING)
+                </div>
+                <div className="p-3 sm:p-4 space-y-3">
+                  <TextArea
+                    rows={3}
+                    value={commentText}
+                    disabled={Boolean(busyAction)}
+                    maxLength={LIMITS.maxIssueMessage}
+                    onChange={(e) => setCommentText(e.target.value)}
+                    placeholder="Summarize the edits made to the documents/AI modifications..."
+                  />
+                  <Button
+                    type="primary"
+                    icon={<Send className="h-4 w-4" aria-hidden="true" />}
+                    loading={busyAction === 'agent-changes'}
+                    disabled={!commentText.trim() || Boolean(busyAction) || !onReplyAgentChanges}
+                    onClick={async () => {
+                      if (!onReplyAgentChanges) return;
+                      const ok = await runAction(
+                        'agent-changes',
+                        () =>
+                          onReplyAgentChanges(
+                            job.id,
+                            commentText,
+                            editableDocs,
+                            editableAiMods,
+                          ),
+                        'Files & reply saved — status moved to PENDING',
+                      );
+                      if (ok) setCommentText('');
+                    }}
+                    className="h-9 px-4"
+                  >
+                    Edit files &amp; reply
+                  </Button>
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-slate-300 bg-white overflow-hidden">
+                <div className="px-4 py-2 bg-[#F8FAFC] border-b border-slate-200 text-xs font-semibold text-slate-800">
+                  Ask Another Question (Moves to PENDING)
+                </div>
+                <div className="p-3 sm:p-4 space-y-3">
+                  <TextArea
+                    rows={3}
+                    value={agentQuestionText}
+                    disabled={Boolean(busyAction)}
+                    maxLength={LIMITS.maxIssueMessage}
+                    onChange={(e) => setAgentQuestionText(e.target.value)}
+                    placeholder="Ask the user for clarification or missing details..."
+                  />
+                  <Button
+                    icon={<HelpCircle className="h-4 w-4" aria-hidden="true" />}
+                    loading={busyAction === 'agent-question'}
+                    disabled={
+                      !agentQuestionText.trim() || Boolean(busyAction) || !onAskAgentQuestion
+                    }
+                    onClick={async () => {
+                      if (!onAskAgentQuestion) return;
+                      const ok = await runAction(
+                        'agent-question',
+                        () => onAskAgentQuestion(job.id, agentQuestionText),
+                        'Question sent to User — status moved to PENDING',
+                      );
+                      if (ok) setAgentQuestionText('');
+                    }}
+                    className="h-9 px-4"
+                  >
+                    Ask another question
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
         </section>
 
-        <section className="space-y-3 pt-7 border-t border-slate-200">
+        {/* Attached Documents (Editable by Agent during PROCESSING / WORKING) */}
+        <section className="space-y-4 pt-7 border-t border-slate-200">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <label
-              htmlFor="human-inputs-textarea"
-              className="font-display text-base font-semibold text-slate-900"
-            >
-              Human Inputs
-            </label>
+            <h2 className="font-display text-base font-semibold text-slate-900 m-0">
+              Attached Documents
+            </h2>
             <div className="flex items-center gap-3">
-              <span className="text-xs text-slate-500 inline-flex items-center gap-1">
-                {saveState === 'saving' ? (
-                  <span>Saving to Firestore...</span>
-                ) : saveState === 'saved' ? (
-                  <>
-                    <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                    <span className="text-emerald-700">Synced</span>
-                  </>
-                ) : saveState === 'dirty' ? (
-                  <span>Unsaved changes</span>
-                ) : (
-                  <span>Saved in Firestore</span>
-                )}
+              <span className="font-mono-num text-xs text-slate-500">
+                {(canAgentEditDocs ? editableDocs : job.documents).length}{' '}
+                {(canAgentEditDocs ? editableDocs : job.documents).length === 1
+                  ? 'document'
+                  : 'documents'}
               </span>
-              {saveState === 'dirty' && (
+              {canAgentEditDocs && (
                 <Button
                   size="small"
-                  onClick={() => void flushSave(draftInputs)}
-                  className="h-7 px-2.5 text-xs"
+                  icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
+                  onClick={handleAddEditableDoc}
+                  disabled={editableDocs.length >= LIMITS.maxDocumentsPerJob}
+                  className="h-8 px-3"
                 >
-                  Save now
+                  Add Document
                 </Button>
               )}
             </div>
           </div>
-          <p className="text-sm text-slate-500 m-0">
-            Add instructions on how the CV or motivation letter should be adjusted before the agent
-            runs the application.
-          </p>
-          <TextArea
-            id="human-inputs-textarea"
-            value={draftInputs}
-            maxLength={LIMITS.maxHumanInputs}
-            onChange={(e) => handleInputsChange(e.target.value)}
-            onBlur={() => void flushSave(draftInputs)}
-            placeholder="Write your feedback, tone adjustments, or details you want emphasized..."
-            rows={5}
-            style={{ fontSize: 15, lineHeight: 1.6 }}
-          />
-        </section>
 
-        <section className="space-y-4 pt-7 border-t border-slate-200">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="font-display text-base font-semibold text-slate-900 m-0">
-              Attached Documents
-            </h2>
-            <span className="font-mono-num text-xs text-slate-500">
-              {job.documents.length} {job.documents.length === 1 ? 'document' : 'documents'}
-            </span>
-          </div>
+          {canAgentEditDocs ? (
+            <div className="space-y-4">
+              {editableDocs.length === 0 ? (
+                <div className="border border-slate-200 rounded-lg p-5 text-sm text-slate-500 bg-[#F8FAFC]">
+                  No documents attached yet. Click &ldquo;Add Document&rdquo; to attach one.
+                </div>
+              ) : (
+                editableDocs.map((doc, index) => (
+                  <div
+                    key={doc.id || `edoc-${index}`}
+                    className="border border-slate-200 rounded-xl p-5 bg-[#F8FAFC] space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-600">
+                        {DOCUMENT_CATEGORY_LABELS[doc.category]} · Document {index + 1}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {doc.overleafUrl && (
+                          <a
+                            href={doc.overleafUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center justify-center h-8 w-8 rounded-md text-slate-500 hover:text-indigo-700"
+                            aria-label="Open document link"
+                          >
+                            <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                          </a>
+                        )}
+                        <Button
+                          type="text"
+                          size="small"
+                          danger
+                          aria-label="Remove document"
+                          icon={<Trash2 className="h-3.5 w-3.5" aria-hidden="true" />}
+                          onClick={() => handleRemoveEditableDoc(index)}
+                          className="h-8 w-8"
+                        />
+                      </div>
+                    </div>
 
-          {job.documents.length === 0 ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 mb-1">
+                          Document Type
+                        </label>
+                        <Select
+                          value={doc.category}
+                          options={DOCUMENT_CATEGORY_OPTIONS}
+                          onChange={(val) =>
+                            handleUpdateEditableDoc(index, { category: val })
+                          }
+                          className="w-full"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-medium text-slate-600 mb-1">
+                          Template Title
+                        </label>
+                        <Input
+                          value={doc.title}
+                          maxLength={LIMITS.maxTitle}
+                          onChange={(e) =>
+                            handleUpdateEditableDoc(index, { title: e.target.value })
+                          }
+                          placeholder="Document title"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 mb-1">
+                        Overleaf URL
+                      </label>
+                      <Input
+                        value={doc.overleafUrl}
+                        maxLength={LIMITS.maxUrl}
+                        onChange={(e) =>
+                          handleUpdateEditableDoc(index, { overleafUrl: e.target.value })
+                        }
+                        placeholder="https://www.overleaf.com/project/..."
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 mb-1">
+                        Description / Changes Made
+                      </label>
+                      <TextArea
+                        rows={2}
+                        maxLength={LIMITS.maxDocDescription}
+                        value={doc.description}
+                        onChange={(e) =>
+                          handleUpdateEditableDoc(index, { description: e.target.value })
+                        }
+                        placeholder="Note exact edits made..."
+                      />
+                    </div>
+                  </div>
+                ))
+              )}
+
+              {onSaveDocuments && (
+                <Button
+                  type="primary"
+                  loading={busyAction === 'save-docs'}
+                  disabled={Boolean(busyAction)}
+                  onClick={() =>
+                    void runAction(
+                      'save-docs',
+                      () => onSaveDocuments(job.id, editableDocs, editableAiMods),
+                      'Documents & AI modifications saved',
+                    )
+                  }
+                >
+                  Save Documents &amp; AI Edits
+                </Button>
+              )}
+            </div>
+          ) : job.documents.length === 0 ? (
             <div className="border border-slate-200 rounded-lg p-6 text-sm text-slate-500 bg-[#F8FAFC]">
               No Overleaf documents attached to this job yet.
             </div>
@@ -369,55 +1345,94 @@ export function JobDetailView({
           )}
         </section>
 
-        <section className="pt-7 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          {isFiltered ? (
-            <>
-              <p className="text-sm text-slate-600 m-0">
-                Approve sends this role to your <strong>Queue</strong> and the agent&apos;s{' '}
-                <strong>Pending Actions</strong>. Reject deletes it for both portals.
-              </p>
-              <div className="flex items-center gap-3 shrink-0">
-                <Popconfirm
-                  title="Reject and delete this job?"
-                  description="This removes the job from Filtered Jobs and from the Agent portal."
-                  okText="Reject & Delete"
-                  okButtonProps={{ danger: true, loading: rejecting }}
-                  onConfirm={() => void handleRejectClick()}
+        {/* Agent: Push Employer Email Status Update (when in QUEUED, PROCESSING, or COMPLETED) */}
+        {actor === 'agent' &&
+          onPushUpdate &&
+          (job.status === 'QUEUED' ||
+            job.status === 'PROCESSING' ||
+            job.status === 'COMPLETED') && (
+            <section className="space-y-4 pt-7 border-t border-slate-200">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-base font-semibold text-slate-900 m-0">
+                    Send Employer Status Update to User
+                  </h2>
+                  <p className="text-sm text-slate-500 mt-0.5 mb-0">
+                    Posts to the User&apos;s Updates section with server date and time.
+                  </p>
+                </div>
+                <UpdateStatusText status={job.update.status} />
+              </div>
+
+              <Form
+                form={updateForm}
+                layout="vertical"
+                initialValues={{ status: 'update', headline: '', summary: '' }}
+                onFinish={async (vals) => {
+                  const ok = await runAction(
+                    'push-update',
+                    () => onPushUpdate(job.id, vals),
+                    'Employer update pushed to User Updates',
+                  );
+                  if (ok) {
+                    updateForm.resetFields();
+                    updateForm.setFieldsValue({ status: 'update', headline: '', summary: '' });
+                  }
+                }}
+                requiredMark={false}
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <Form.Item label="Update Status" name="status" rules={[{ required: true }]}>
+                    <Select
+                      options={[
+                        { value: 'update', label: 'New Update' },
+                        { value: 'interview', label: 'Interview' },
+                        { value: 'rejected', label: 'Rejected' },
+                      ]}
+                    />
+                  </Form.Item>
+                  <Form.Item
+                    label="Headline"
+                    name="headline"
+                    rules={[
+                      { required: true, message: 'Enter a short headline' },
+                      { max: LIMITS.maxUpdateHeadline },
+                    ]}
+                    className="sm:col-span-2"
+                  >
+                    <Input
+                      maxLength={LIMITS.maxUpdateHeadline}
+                      placeholder="e.g. Interview invitation received"
+                    />
+                  </Form.Item>
+                </div>
+                <Form.Item
+                  label="Email Summary"
+                  name="summary"
+                  rules={[
+                    { required: true, message: 'Enter the parsed message summary' },
+                    { max: LIMITS.maxUpdateSummary },
+                  ]}
                 >
-                  <Button danger size="large" loading={rejecting} className="h-11 px-6 whitespace-nowrap">
-                    Reject
-                  </Button>
-                </Popconfirm>
+                  <TextArea
+                    rows={3}
+                    maxLength={LIMITS.maxUpdateSummary}
+                    placeholder="Summarize the email received from the company..."
+                  />
+                </Form.Item>
                 <Button
                   type="primary"
-                  size="large"
-                  loading={approving}
-                  onClick={() => void handleApproveClick()}
-                  className="h-11 px-8 whitespace-nowrap"
+                  htmlType="submit"
+                  loading={busyAction === 'push-update'}
+                  disabled={Boolean(busyAction)}
+                  icon={<Send className="h-4 w-4" aria-hidden="true" />}
+                  className="h-10 px-5"
                 >
-                  Approve
+                  Push Update to User
                 </Button>
-              </div>
-            </>
-          ) : (
-            <>
-              <p className="text-sm text-slate-600 m-0">
-                This job is already in the Queue. Changes to your Human Inputs sync to the agent in
-                real time.
-              </p>
-              <Button
-                size="large"
-                onClick={() => {
-                  void flushSave(draftInputs);
-                  onBack();
-                }}
-                className="h-11 px-6 whitespace-nowrap shrink-0"
-              >
-                Return to Jobs
-              </Button>
-            </>
+              </Form>
+            </section>
           )}
-        </section>
       </article>
     </div>
   );

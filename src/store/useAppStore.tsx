@@ -11,6 +11,7 @@ import type { ReactNode } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import type { User } from 'firebase/auth';
 import {
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
@@ -49,14 +50,29 @@ import {
 import type {
   CreateIssueInput,
   CreateOrUpdateJobInput,
+  IssueMessage,
+  IssueMessageKind,
+  IssueRaiser,
   IssueRecord,
+  IssueSender,
+  IssueStatus,
   JobDocumentInput,
+  JobIssueData,
+  JobIssueMessage,
+  JobIssueState,
   JobRecord,
+  JobStatus,
   MasterDocument,
   PushUpdateInput,
   QueueStatus,
+  UserPreferencesRecord,
   UserRole,
 } from '../types';
+import {
+  ALL_PREFERENCE_FIELDS,
+  createEmptyPreferenceValues,
+  type PreferenceValues,
+} from '../data/preferenceSchema';
 
 function loadSessionRole(): UserRole {
   try {
@@ -90,6 +106,125 @@ function timestampToIso(value: unknown): string | null {
   return null;
 }
 
+function isoToTimestamp(iso: string | null | undefined): Timestamp | null {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return null;
+  return Timestamp.fromDate(new Date(ms));
+}
+
+const VALID_JOB_STATUSES = new Set<JobStatus>([
+  'FILTERED',
+  'QUEUED',
+  'PROCESSING',
+  'CHANGES_REQUESTED',
+  'ISSUE',
+  'PENDING',
+  'WORKING',
+  'RESOLVED',
+  'COMPLETED',
+  'REJECTED',
+  'ABORTED',
+]);
+
+const VALID_ISSUE_STATES = new Set<JobIssueState>([
+  'CHANGES_REQUESTED',
+  'ISSUE',
+  'PENDING',
+  'WORKING',
+  'RESOLVED',
+  'ABORTED',
+]);
+
+const VALID_MESSAGE_KINDS = new Set<IssueMessageKind>([
+  'feedback',
+  'issue_report',
+  'changes_reply',
+  'question',
+  'reply',
+  'resolution',
+]);
+
+function normalizeJobStatus(data: Record<string, unknown>): JobStatus {
+  const raw = typeof data.status === 'string' ? (data.status as JobStatus) : null;
+  if (raw && VALID_JOB_STATUSES.has(raw)) {
+    // Spec Section 2 & 3: RESOLVED automatically moves to Approved / Queue as QUEUED
+    return raw === 'RESOLVED' ? 'QUEUED' : raw;
+  }
+  if (data.stage === 'queued') {
+    if (data.queueStatus === 'done') return 'COMPLETED';
+    return data.queueStatus === 'working' ? 'PROCESSING' : 'QUEUED';
+  }
+  return 'FILTERED';
+}
+
+function mapJobIssue(raw: unknown): JobIssueData | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const issueType: IssueRaiser = obj.issueType === 'agent' ? 'agent' : 'user';
+  const raisedBy: IssueRaiser = obj.raisedBy === 'agent' ? 'agent' : obj.raisedBy === 'user' ? 'user' : issueType;
+  const rawState = typeof obj.state === 'string' ? (obj.state as JobIssueState) : 'PENDING';
+  const state: JobIssueState = VALID_ISSUE_STATES.has(rawState) ? rawState : 'PENDING';
+
+  const messages: JobIssueMessage[] = Array.isArray(obj.messages)
+    ? obj.messages
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item, idx) => {
+          const rawKind = typeof item.kind === 'string' ? (item.kind as IssueMessageKind) : 'reply';
+          return {
+            id: typeof item.id === 'string' && item.id.trim() ? item.id : `jmsg-${idx}`,
+            sender: (item.sender === 'agent' ? 'agent' : 'user') as IssueSender,
+            kind: VALID_MESSAGE_KINDS.has(rawKind) ? rawKind : 'reply',
+            body: typeof item.body === 'string' ? item.body : '',
+            createdAt:
+              typeof item.createdAt === 'string' && item.createdAt
+                ? item.createdAt
+                : new Date().toISOString(),
+          };
+        })
+        .filter((m) => m.body.trim().length > 0)
+    : [];
+
+  return {
+    issueType,
+    raisedBy,
+    state,
+    messages,
+    userRepliedToCurrentIssue:
+      typeof obj.userRepliedToCurrentIssue === 'boolean'
+        ? obj.userRepliedToCurrentIssue
+        : issueType === 'user',
+    lastUserReplyAt: timestampToIso(obj.lastUserReplyAt),
+    lastAgentMessageAt: timestampToIso(obj.lastAgentMessageAt),
+    hasUnreadForUser: Boolean(obj.hasUnreadForUser),
+    hasUnreadForAgent: Boolean(obj.hasUnreadForAgent),
+    workingAt: timestampToIso(obj.workingAt),
+    resolvedAt: timestampToIso(obj.resolvedAt),
+    abortedAt: timestampToIso(obj.abortedAt),
+  };
+}
+
+function serializeJobIssue(
+  issue: JobIssueData,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    issueType: issue.issueType,
+    raisedBy: issue.raisedBy,
+    state: issue.state,
+    messages: issue.messages.slice(-LIMITS.maxIssueMessages),
+    userRepliedToCurrentIssue: issue.userRepliedToCurrentIssue,
+    lastUserReplyAt: isoToTimestamp(issue.lastUserReplyAt),
+    lastAgentMessageAt: isoToTimestamp(issue.lastAgentMessageAt),
+    hasUnreadForUser: issue.hasUnreadForUser,
+    hasUnreadForAgent: issue.hasUnreadForAgent,
+    workingAt: isoToTimestamp(issue.workingAt),
+    resolvedAt: isoToTimestamp(issue.resolvedAt),
+    abortedAt: isoToTimestamp(issue.abortedAt),
+    ...overrides,
+  };
+}
+
 function mapFirestoreJob(id: string, data: Record<string, unknown>): JobRecord {
   const rawUpdate = (data.update && typeof data.update === 'object'
     ? data.update
@@ -97,6 +232,8 @@ function mapFirestoreJob(id: string, data: Record<string, unknown>): JobRecord {
   const rawDocs = Array.isArray(data.documents)
     ? (data.documents as JobDocumentInput[])
     : [];
+  const createdAt = timestampToIso(data.createdAt) || new Date().toISOString();
+  const status = normalizeJobStatus(data);
 
   return {
     id,
@@ -111,14 +248,17 @@ function mapFirestoreJob(id: string, data: Record<string, unknown>): JobRecord {
     aiModifications: typeof data.aiModifications === 'string' ? data.aiModifications : '',
     humanInputs: typeof data.humanInputs === 'string' ? data.humanInputs : '',
     documents: sanitizeJobDocuments(rawDocs),
-    stage: data.stage === 'queued' ? 'queued' : 'filtered',
-    queueStatus:
-      data.queueStatus === 'working' || data.queueStatus === 'done'
-        ? data.queueStatus
-        : 'pending',
-    createdAt: timestampToIso(data.createdAt) || new Date().toISOString(),
+    status,
+    stage: status === 'FILTERED' ? 'filtered' : 'queued',
+    queueStatus: status === 'PROCESSING' ? 'working' : status === 'COMPLETED' ? 'done' : 'pending',
+    issue: mapJobIssue(data.issue),
+    createdAt,
+    updatedAt: timestampToIso(data.updatedAt) || createdAt,
     approvedAt: timestampToIso(data.approvedAt),
     processedAt: timestampToIso(data.processedAt),
+    completedAt: timestampToIso(data.completedAt),
+    rejectedAt: timestampToIso(data.rejectedAt),
+    abortedAt: timestampToIso(data.abortedAt),
     createdByAgent: Boolean(data.createdByAgent),
     update: {
       status:
@@ -149,9 +289,73 @@ function mapFirestoreMasterDoc(id: string, data: Record<string, unknown>): Maste
   };
 }
 
+function normalizeIssueStatus(raw: unknown): IssueStatus {
+  if (raw === 'resolved') return 'resolved';
+  if (raw === 'marked_for_review') return 'marked_for_review';
+  if (raw === 'working' || raw === 'replied') return 'working';
+  return 'waiting_for_user';
+}
+
 function mapFirestoreIssue(id: string, data: Record<string, unknown>): IssueRecord {
-  const status =
-    data.status === 'replied' || data.status === 'resolved' ? data.status : 'open';
+  const rawStatus = data.status;
+  const status = normalizeIssueStatus(rawStatus);
+  const createdBy: IssueSender = data.createdBy === 'user' ? 'user' : 'agent';
+  const source = data.source === 'job_feedback' ? 'job_feedback' : 'manual';
+  const createdAt = timestampToIso(data.createdAt) || new Date().toISOString();
+  const updatedAt = timestampToIso(data.updatedAt) || createdAt;
+  const repliedAt = timestampToIso(data.repliedAt);
+  const lastUserReplyAt = timestampToIso(data.lastUserReplyAt) ?? repliedAt;
+  const lastAgentMessageAt = timestampToIso(data.lastAgentMessageAt) ?? (createdBy === 'agent' ? createdAt : null);
+  const initialMessage = typeof data.message === 'string' ? data.message : '';
+  const userReply = typeof data.userReply === 'string' ? data.userReply : '';
+
+  const parsedMessages: IssueMessage[] = Array.isArray(data.messages)
+    ? data.messages
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item, idx) => ({
+          id:
+            typeof item.id === 'string' && item.id.trim()
+              ? item.id
+              : `msg-legacy-${idx}`,
+          sender: (item.sender === 'user' ? 'user' : 'agent') as IssueSender,
+          body: typeof item.body === 'string' ? item.body : '',
+          createdAt: typeof item.createdAt === 'string' && item.createdAt ? item.createdAt : createdAt,
+        }))
+        .filter((m) => m.body.trim().length > 0)
+    : [];
+
+  let messages = parsedMessages;
+  if (messages.length === 0) {
+    const synthesized: IssueMessage[] = [];
+    if (initialMessage.trim()) {
+      synthesized.push({
+        id: `legacy-init-${id}`,
+        sender: createdBy,
+        body: initialMessage,
+        createdAt,
+      });
+    }
+    if (userReply.trim() && !(createdBy === 'user' && userReply.trim() === initialMessage.trim())) {
+      synthesized.push({
+        id: `legacy-user-${id}`,
+        sender: 'user',
+        body: userReply,
+        createdAt: repliedAt || updatedAt,
+      });
+    }
+    messages = synthesized;
+  }
+
+  const hasUnreadForAgent =
+    typeof data.hasUnreadForAgent === 'boolean'
+      ? data.hasUnreadForAgent
+      : rawStatus === 'replied';
+
+  const hasUnreadForUser =
+    typeof data.hasUnreadForUser === 'boolean'
+      ? data.hasUnreadForUser
+      : createdBy === 'agent' && (rawStatus === 'open' || rawStatus === 'waiting_for_user' || rawStatus === 'marked_for_review');
+
   return {
     id,
     serialNumber: typeof data.serialNumber === 'number' ? data.serialNumber : 1,
@@ -159,13 +363,22 @@ function mapFirestoreIssue(id: string, data: Record<string, unknown>): IssueReco
     jobSerialNumber: typeof data.jobSerialNumber === 'number' ? data.jobSerialNumber : 1,
     jobTitle: typeof data.jobTitle === 'string' ? data.jobTitle : 'Untitled Job',
     company: typeof data.company === 'string' ? data.company : '',
-    message: typeof data.message === 'string' ? data.message : '',
-    userReply: typeof data.userReply === 'string' ? data.userReply : '',
+    message: initialMessage,
+    userReply,
+    messages,
     status,
-    repliedAt: timestampToIso(data.repliedAt),
+    createdBy,
+    source,
+    repliedAt,
+    lastUserReplyAt,
+    lastAgentMessageAt,
+    hasUnreadForAgent,
+    hasUnreadForUser,
+    workingAt: timestampToIso(data.workingAt),
+    reviewedAt: timestampToIso(data.reviewedAt),
     resolvedAt: timestampToIso(data.resolvedAt),
-    createdAt: timestampToIso(data.createdAt) || new Date().toISOString(),
-    updatedAt: timestampToIso(data.updatedAt) || new Date().toISOString(),
+    createdAt,
+    updatedAt,
   };
 }
 
@@ -188,6 +401,7 @@ export interface AppStoreContextValue {
   jobs: JobRecord[];
   masterDocuments: MasterDocument[];
   issues: IssueRecord[];
+  preferences: UserPreferencesRecord;
   signInWithGoogle: () => Promise<boolean>;
   signOutAccount: () => Promise<void>;
   enterUserPortal: () => void;
@@ -198,8 +412,28 @@ export interface AppStoreContextValue {
   deleteJob: (id: string) => Promise<boolean>;
   rejectJob: (id: string) => Promise<boolean>;
   updateHumanInputs: (id: string, humanInputs: string) => Promise<boolean>;
-  updateJobDocuments: (id: string, documents: JobDocumentInput[]) => Promise<boolean>;
+  updateJobDocuments: (
+    id: string,
+    documents: JobDocumentInput[],
+    aiModifications?: string,
+  ) => Promise<boolean>;
   approveJob: (id: string, humanInputs?: string) => Promise<boolean>;
+  giveJobFeedback: (id: string, comment: string) => Promise<boolean>;
+  pickUpQueuedJob: (id: string) => Promise<boolean>;
+  completeJob: (id: string) => Promise<boolean>;
+  raiseAgentIssue: (id: string, comment: string) => Promise<boolean>;
+  pickUpIssue: (id: string) => Promise<boolean>;
+  replyUserIssue: (id: string, comment: string) => Promise<boolean>;
+  replyAgentIssueChanges: (
+    id: string,
+    comment: string,
+    documents?: JobDocumentInput[],
+    aiModifications?: string,
+  ) => Promise<boolean>;
+  askAgentIssueQuestion: (id: string, question: string) => Promise<boolean>;
+  resolveJobIssue: (id: string, actor: 'user' | 'agent') => Promise<boolean>;
+  abortJobIssue: (id: string) => Promise<boolean>;
+  markJobIssueSeen: (id: string, viewer: 'user' | 'agent') => Promise<void>;
   setQueueStatus: (id: string, status: QueueStatus) => Promise<boolean>;
   pushJobUpdate: (id: string, input: PushUpdateInput) => Promise<boolean>;
   simulateRandomUpdate: () => Promise<JobRecord | null>;
@@ -209,9 +443,17 @@ export interface AppStoreContextValue {
   updateMasterDoc: (id: string, doc: Omit<MasterDocument, 'id' | 'updatedAt'>) => Promise<boolean>;
   deleteMasterDoc: (id: string) => Promise<boolean>;
   createIssue: (input: CreateIssueInput) => Promise<boolean>;
-  replyToIssue: (id: string, userReply: string) => Promise<boolean>;
-  setIssueStatus: (id: string, status: 'open' | 'resolved') => Promise<boolean>;
+  submitJobFeedback: (jobId: string, feedback: string) => Promise<string | null>;
+  sendIssueMessage: (
+    id: string,
+    sender: IssueSender,
+    body: string,
+    nextStatus?: IssueStatus,
+  ) => Promise<boolean>;
+  markIssueSeen: (id: string, viewer: IssueSender) => Promise<void>;
+  setIssueStatus: (id: string, status: IssueStatus, actor?: IssueSender) => Promise<boolean>;
   deleteIssue: (id: string) => Promise<boolean>;
+  savePreferences: (values: PreferenceValues) => Promise<boolean>;
   loadSampleData: () => Promise<boolean>;
 }
 
@@ -230,13 +472,20 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const [jobsLoaded, setJobsLoaded] = useState(false);
   const [docsLoaded, setDocsLoaded] = useState(false);
   const [issuesLoaded, setIssuesLoaded] = useState(false);
+  const [preferencesLoaded, setPreferencesLoaded] = useState(false);
   const [role, setRole] = useState<UserRole>(() => loadSessionRole());
   const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [masterDocuments, setMasterDocuments] = useState<MasterDocument[]>([]);
   const [issues, setIssues] = useState<IssueRecord[]>([]);
+  const [preferences, setPreferences] = useState<UserPreferencesRecord>(() => ({
+    values: createEmptyPreferenceValues(),
+    updatedAt: null,
+  }));
 
   const jobsRef = useRef<JobRecord[]>([]);
   const issuesRef = useRef<IssueRecord[]>([]);
+  const legacyIssueIdsRef = useRef<Set<string>>(new Set());
+  const preferencesExistsRef = useRef<boolean>(false);
   const nextSerialRef = useRef<number>(1);
   const simCursorRef = useRef(0);
   const pendingAgentLinkRef = useRef(false);
@@ -473,9 +722,17 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     const unsubIssues = onSnapshot(
       issuesQuery,
       (snapshot) => {
+        const legacyIds = new Set<string>();
         const nextIssues = snapshot.docs
-          .map((d) => mapFirestoreIssue(d.id, d.data() as Record<string, unknown>))
+          .map((d) => {
+            const raw = d.data() as Record<string, unknown>;
+            if (!Array.isArray(raw.messages) || raw.messages.length === 0) {
+              legacyIds.add(d.id);
+            }
+            return mapFirestoreIssue(d.id, raw);
+          })
           .sort((a, b) => b.serialNumber - a.serialNumber);
+        legacyIssueIdsRef.current = legacyIds;
         setIssues(nextIssues);
         setIssuesLoaded(true);
         setCloudError(null);
@@ -486,10 +743,47 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       },
     );
 
+    const prefsPath = `users/${uid}/preferences/profile`;
+    const prefsDocRef = doc(db, 'users', uid, 'preferences', 'profile');
+    const unsubPreferences = onSnapshot(
+      prefsDocRef,
+      (snapshot) => {
+        if (!snapshot.exists()) {
+          preferencesExistsRef.current = false;
+          setPreferences({ values: createEmptyPreferenceValues(), updatedAt: null });
+          setPreferencesLoaded(true);
+          return;
+        }
+        preferencesExistsRef.current = true;
+        const raw = snapshot.data() as Record<string, unknown>;
+        const values = createEmptyPreferenceValues();
+        for (const field of ALL_PREFERENCE_FIELDS) {
+          if (field.type === 'static') {
+            values[field.key] = field.staticValue ?? '';
+            continue;
+          }
+          const val = raw[field.key];
+          if (typeof val === 'string') {
+            values[field.key] = val;
+          }
+        }
+        setPreferences({
+          values,
+          updatedAt: timestampToIso(raw.updatedAt),
+        });
+        setPreferencesLoaded(true);
+      },
+      (error) => {
+        setPreferencesLoaded(true);
+        surfaceWriteError(error, OperationType.GET, prefsPath);
+      },
+    );
+
     return () => {
       unsubJobs();
       unsubDocs();
       unsubIssues();
+      unsubPreferences();
       unsubWorkspace();
     };
   }, [authReady, uid, emailVerified, workspaceReady, surfaceWriteError]);
@@ -601,15 +895,20 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           aiModifications: sanitized.aiModifications,
           humanInputs: '',
           documents: sanitized.documents,
+          status: 'FILTERED',
           stage: 'filtered',
           queueStatus: 'pending',
+          issue: null,
           createdByAgent: true,
           approvedAt: null,
           processedAt: null,
+          completedAt: null,
+          rejectedAt: null,
+          abortedAt: null,
           update: {
             status: 'waiting',
             headline: 'Waiting for application update',
-            summary: 'Added by agent. Awaiting user review and approval.',
+            summary: 'Added by agent. Awaiting user review.',
             updatedAt: null,
             read: true,
           },
@@ -717,17 +1016,34 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   );
 
   const rejectJob = useCallback(
-    async (id: string): Promise<boolean> => deleteJob(id),
-    [deleteJob],
+    async (id: string): Promise<boolean> => {
+      if (!uid) return false;
+      const existing = jobsRef.current.find((j) => j.id === id);
+      if (!existing || existing.status !== 'FILTERED') return false;
+      const path = `users/${uid}/jobs/${id}`;
+      try {
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
+          status: 'REJECTED',
+          stage: 'queued',
+          queueStatus: 'pending',
+          rejectedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.UPDATE, path);
+      }
+    },
+    [uid, surfaceWriteError],
   );
 
   const updateHumanInputs = useCallback(
     async (id: string, humanInputs: string): Promise<boolean> => {
       if (!uid) return false;
       const existing = jobsRef.current.find((j) => j.id === id);
+      if (!existing || existing.status !== 'FILTERED') return false;
       const safeInputs = truncate(humanInputs, LIMITS.maxHumanInputs);
-      // Skip no-op writes to preserve daily write quota
-      if (existing && existing.humanInputs === safeInputs) return true;
+      if (existing.humanInputs === safeInputs) return true;
       const path = `users/${uid}/jobs/${id}`;
       try {
         await updateDoc(doc(db, 'users', uid, 'jobs', id), {
@@ -743,14 +1059,26 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   );
 
   const updateJobDocuments = useCallback(
-    async (id: string, documents: JobDocumentInput[]): Promise<boolean> => {
+    async (
+      id: string,
+      documents: JobDocumentInput[],
+      aiModifications?: string,
+    ): Promise<boolean> => {
       if (!uid) return false;
+      const existing = jobsRef.current.find((j) => j.id === id);
+      if (!existing || (existing.status !== 'PROCESSING' && existing.status !== 'WORKING')) {
+        return false;
+      }
       const path = `users/${uid}/jobs/${id}`;
+      const patch: Record<string, unknown> = {
+        documents: sanitizeJobDocuments(documents),
+        updatedAt: serverTimestamp(),
+      };
+      if (aiModifications !== undefined) {
+        patch.aiModifications = truncate(aiModifications, LIMITS.maxAiModifications);
+      }
       try {
-        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
-          documents: sanitizeJobDocuments(documents),
-          updatedAt: serverTimestamp(),
-        });
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), patch);
         return true;
       } catch (error) {
         return surfaceWriteError(error, OperationType.UPDATE, path);
@@ -763,7 +1091,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     async (id: string, humanInputs?: string): Promise<boolean> => {
       if (!uid) return false;
       const existing = jobsRef.current.find((j) => j.id === id);
-      if (!existing) return false;
+      if (!existing || existing.status !== 'FILTERED') return false;
       const safeInputs = truncate(
         humanInputs !== undefined ? humanInputs : existing.humanInputs,
         LIMITS.maxHumanInputs,
@@ -771,9 +1099,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       const path = `users/${uid}/jobs/${id}`;
       try {
         await updateDoc(doc(db, 'users', uid, 'jobs', id), {
-          humanInputs: safeInputs,
+          status: 'QUEUED',
           stage: 'queued',
           queueStatus: 'pending',
+          humanInputs: safeInputs,
           approvedAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -785,16 +1114,50 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     [uid, surfaceWriteError],
   );
 
-  const setQueueStatus = useCallback(
-    async (id: string, status: QueueStatus): Promise<boolean> => {
+  const giveJobFeedback = useCallback(
+    async (id: string, comment: string): Promise<boolean> => {
       if (!uid) return false;
       const existing = jobsRef.current.find((j) => j.id === id);
-      if (!existing || existing.queueStatus === status) return true;
+      const safeComment = truncate(comment, LIMITS.maxIssueMessage);
+      if (!existing || existing.status !== 'FILTERED' || !safeComment) return false;
+
+      const existingMessages = existing.issue?.messages ?? [];
+      if (existingMessages.length >= LIMITS.maxIssueMessages) {
+        setCloudError(`This conversation has reached the ${LIMITS.maxIssueMessages}-message limit.`);
+        return false;
+      }
+
+      const nowIso = new Date().toISOString();
+      const newEntry: JobIssueMessage = {
+        id: makeSafeId('msg'),
+        sender: 'user',
+        kind: 'feedback',
+        body: safeComment,
+        createdAt: nowIso,
+      };
+      const nextIssue: JobIssueData = {
+        issueType: 'user',
+        raisedBy: 'user',
+        state: 'CHANGES_REQUESTED',
+        messages: [...existingMessages, newEntry],
+        userRepliedToCurrentIssue: true,
+        lastUserReplyAt: nowIso,
+        lastAgentMessageAt: existing.issue?.lastAgentMessageAt ?? null,
+        hasUnreadForUser: false,
+        hasUnreadForAgent: true,
+        workingAt: null,
+        resolvedAt: null,
+        abortedAt: null,
+      };
+
       const path = `users/${uid}/jobs/${id}`;
       try {
         await updateDoc(doc(db, 'users', uid, 'jobs', id), {
-          queueStatus: status,
-          processedAt: status === 'done' ? serverTimestamp() : existing.processedAt ? Timestamp.fromDate(new Date(existing.processedAt)) : null,
+          status: 'CHANGES_REQUESTED',
+          stage: 'queued',
+          queueStatus: 'pending',
+          humanInputs: truncate(comment, LIMITS.maxHumanInputs),
+          issue: serializeJobIssue(nextIssue, { lastUserReplyAt: Timestamp.now() }),
           updatedAt: serverTimestamp(),
         });
         return true;
@@ -803,6 +1166,448 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       }
     },
     [uid, surfaceWriteError],
+  );
+
+  const pickUpQueuedJob = useCallback(
+    async (id: string): Promise<boolean> => {
+      if (!uid) return false;
+      const existing = jobsRef.current.find((j) => j.id === id);
+      if (!existing || existing.status !== 'QUEUED') return false;
+      const path = `users/${uid}/jobs/${id}`;
+      try {
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
+          status: 'PROCESSING',
+          stage: 'queued',
+          queueStatus: 'working',
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.UPDATE, path);
+      }
+    },
+    [uid, surfaceWriteError],
+  );
+
+  const completeJob = useCallback(
+    async (id: string): Promise<boolean> => {
+      if (!uid) return false;
+      const existing = jobsRef.current.find((j) => j.id === id);
+      if (!existing || existing.status !== 'PROCESSING') return false;
+      const path = `users/${uid}/jobs/${id}`;
+      try {
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
+          status: 'COMPLETED',
+          stage: 'queued',
+          queueStatus: 'done',
+          completedAt: serverTimestamp(),
+          processedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.UPDATE, path);
+      }
+    },
+    [uid, surfaceWriteError],
+  );
+
+  const raiseAgentIssue = useCallback(
+    async (id: string, comment: string): Promise<boolean> => {
+      if (!uid) return false;
+      const existing = jobsRef.current.find((j) => j.id === id);
+      const safeComment = truncate(comment, LIMITS.maxIssueMessage);
+      if (!existing || existing.status !== 'PROCESSING' || !safeComment) return false;
+
+      const existingMessages = existing.issue?.messages ?? [];
+      if (existingMessages.length >= LIMITS.maxIssueMessages) {
+        setCloudError(`This conversation has reached the ${LIMITS.maxIssueMessages}-message limit.`);
+        return false;
+      }
+
+      const nowIso = new Date().toISOString();
+      const newEntry: JobIssueMessage = {
+        id: makeSafeId('msg'),
+        sender: 'agent',
+        kind: 'issue_report',
+        body: safeComment,
+        createdAt: nowIso,
+      };
+      const nextIssue: JobIssueData = {
+        issueType: 'agent',
+        raisedBy: 'agent',
+        state: 'ISSUE',
+        messages: [...existingMessages, newEntry],
+        userRepliedToCurrentIssue: false,
+        lastUserReplyAt: existing.issue?.lastUserReplyAt ?? null,
+        lastAgentMessageAt: nowIso,
+        hasUnreadForUser: true,
+        hasUnreadForAgent: false,
+        workingAt: null,
+        resolvedAt: null,
+        abortedAt: null,
+      };
+
+      const path = `users/${uid}/jobs/${id}`;
+      try {
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
+          status: 'ISSUE',
+          stage: 'queued',
+          queueStatus: 'pending',
+          issue: serializeJobIssue(nextIssue, { lastAgentMessageAt: Timestamp.now() }),
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.UPDATE, path);
+      }
+    },
+    [uid, surfaceWriteError],
+  );
+
+  const pickUpIssue = useCallback(
+    async (id: string): Promise<boolean> => {
+      if (!uid) return false;
+      const existing = jobsRef.current.find((j) => j.id === id);
+      if (
+        !existing ||
+        !existing.issue ||
+        (existing.status !== 'CHANGES_REQUESTED' && existing.status !== 'PENDING')
+      ) {
+        return false;
+      }
+      const nowIso = new Date().toISOString();
+      const nextIssue: JobIssueData = {
+        ...existing.issue,
+        state: 'WORKING',
+        workingAt: nowIso,
+        hasUnreadForAgent: false,
+      };
+      const path = `users/${uid}/jobs/${id}`;
+      try {
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
+          status: 'WORKING',
+          stage: 'queued',
+          queueStatus: 'pending',
+          issue: serializeJobIssue(nextIssue, { workingAt: Timestamp.now() }),
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.UPDATE, path);
+      }
+    },
+    [uid, surfaceWriteError],
+  );
+
+  const replyUserIssue = useCallback(
+    async (id: string, comment: string): Promise<boolean> => {
+      if (!uid) return false;
+      const existing = jobsRef.current.find((j) => j.id === id);
+      const safeComment = truncate(comment, LIMITS.maxIssueMessage);
+      if (
+        !existing ||
+        !existing.issue ||
+        !safeComment ||
+        (existing.status !== 'ISSUE' && existing.status !== 'PENDING')
+      ) {
+        return false;
+      }
+      if (existing.status === 'ISSUE' && existing.issue.issueType !== 'agent') return false;
+      if (existing.issue.messages.length >= LIMITS.maxIssueMessages) {
+        setCloudError(`This conversation has reached the ${LIMITS.maxIssueMessages}-message limit.`);
+        return false;
+      }
+
+      const nowIso = new Date().toISOString();
+      const newEntry: JobIssueMessage = {
+        id: makeSafeId('msg'),
+        sender: 'user',
+        kind: 'reply',
+        body: safeComment,
+        createdAt: nowIso,
+      };
+      const nextIssue: JobIssueData = {
+        ...existing.issue,
+        state: 'PENDING',
+        messages: [...existing.issue.messages, newEntry],
+        userRepliedToCurrentIssue: true,
+        lastUserReplyAt: nowIso,
+        hasUnreadForUser: false,
+        hasUnreadForAgent: true,
+      };
+      const path = `users/${uid}/jobs/${id}`;
+      try {
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
+          status: 'PENDING',
+          stage: 'queued',
+          queueStatus: 'pending',
+          humanInputs: truncate(comment, LIMITS.maxHumanInputs),
+          issue: serializeJobIssue(nextIssue, { lastUserReplyAt: Timestamp.now() }),
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.UPDATE, path);
+      }
+    },
+    [uid, surfaceWriteError],
+  );
+
+  const replyAgentIssueChanges = useCallback(
+    async (
+      id: string,
+      comment: string,
+      documents?: JobDocumentInput[],
+      aiModifications?: string,
+    ): Promise<boolean> => {
+      if (!uid) return false;
+      const existing = jobsRef.current.find((j) => j.id === id);
+      const safeComment = truncate(comment, LIMITS.maxIssueMessage);
+      if (!existing || !existing.issue || existing.status !== 'WORKING' || !safeComment) {
+        return false;
+      }
+      if (existing.issue.messages.length >= LIMITS.maxIssueMessages) {
+        setCloudError(`This conversation has reached the ${LIMITS.maxIssueMessages}-message limit.`);
+        return false;
+      }
+
+      const nowIso = new Date().toISOString();
+      const newEntry: JobIssueMessage = {
+        id: makeSafeId('msg'),
+        sender: 'agent',
+        kind: 'changes_reply',
+        body: safeComment,
+        createdAt: nowIso,
+      };
+      const nextIssue: JobIssueData = {
+        ...existing.issue,
+        state: 'PENDING',
+        messages: [...existing.issue.messages, newEntry],
+        lastAgentMessageAt: nowIso,
+        hasUnreadForUser: true,
+        hasUnreadForAgent: false,
+      };
+      const path = `users/${uid}/jobs/${id}`;
+      const payload: Record<string, unknown> = {
+        status: 'PENDING',
+        stage: 'queued',
+        queueStatus: 'pending',
+        issue: serializeJobIssue(nextIssue, { lastAgentMessageAt: Timestamp.now() }),
+        updatedAt: serverTimestamp(),
+      };
+      if (documents !== undefined) {
+        payload.documents = sanitizeJobDocuments(documents);
+      }
+      if (aiModifications !== undefined) {
+        payload.aiModifications = truncate(aiModifications, LIMITS.maxAiModifications);
+      }
+      try {
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), payload);
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.UPDATE, path);
+      }
+    },
+    [uid, surfaceWriteError],
+  );
+
+  const askAgentIssueQuestion = useCallback(
+    async (id: string, question: string): Promise<boolean> => {
+      if (!uid) return false;
+      const existing = jobsRef.current.find((j) => j.id === id);
+      const safeQuestion = truncate(question, LIMITS.maxIssueMessage);
+      if (!existing || !existing.issue || existing.status !== 'WORKING' || !safeQuestion) {
+        return false;
+      }
+      if (existing.issue.messages.length >= LIMITS.maxIssueMessages) {
+        setCloudError(`This conversation has reached the ${LIMITS.maxIssueMessages}-message limit.`);
+        return false;
+      }
+
+      const nowIso = new Date().toISOString();
+      const newEntry: JobIssueMessage = {
+        id: makeSafeId('msg'),
+        sender: 'agent',
+        kind: 'question',
+        body: safeQuestion,
+        createdAt: nowIso,
+      };
+      const nextIssue: JobIssueData = {
+        ...existing.issue,
+        state: 'PENDING',
+        messages: [...existing.issue.messages, newEntry],
+        lastAgentMessageAt: nowIso,
+        hasUnreadForUser: true,
+        hasUnreadForAgent: false,
+      };
+      const path = `users/${uid}/jobs/${id}`;
+      try {
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
+          status: 'PENDING',
+          stage: 'queued',
+          queueStatus: 'pending',
+          issue: serializeJobIssue(nextIssue, { lastAgentMessageAt: Timestamp.now() }),
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.UPDATE, path);
+      }
+    },
+    [uid, surfaceWriteError],
+  );
+
+  const resolveJobIssue = useCallback(
+    async (id: string, actor: 'user' | 'agent'): Promise<boolean> => {
+      if (!uid) return false;
+      const existing = jobsRef.current.find((j) => j.id === id);
+      if (!existing || !existing.issue) return false;
+      if (existing.issue.issueType !== actor) return false;
+
+      if (actor === 'user' && existing.status !== 'PENDING') return false;
+      if (
+        actor === 'agent' &&
+        (existing.status !== 'WORKING' || !existing.issue.userRepliedToCurrentIssue)
+      ) {
+        return false;
+      }
+
+      const nowIso = new Date().toISOString();
+      const resolutionMsg: JobIssueMessage = {
+        id: makeSafeId('msg'),
+        sender: actor,
+        kind: 'resolution',
+        body:
+          actor === 'user'
+            ? 'User marked this issue Resolved — moved automatically to Approved / Queue as QUEUED.'
+            : 'Agent reviewed user input and marked this issue Resolved — moved automatically to Approved / Queue as QUEUED.',
+        createdAt: nowIso,
+      };
+
+      const nextMessages =
+        existing.issue.messages.length < LIMITS.maxIssueMessages
+          ? [...existing.issue.messages, resolutionMsg]
+          : existing.issue.messages;
+
+      const nextIssue: JobIssueData = {
+        ...existing.issue,
+        state: 'RESOLVED',
+        messages: nextMessages,
+        resolvedAt: nowIso,
+        hasUnreadForAgent: actor === 'user',
+        hasUnreadForUser: actor === 'agent',
+      };
+
+      const path = `users/${uid}/jobs/${id}`;
+      try {
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
+          status: 'QUEUED',
+          stage: 'queued',
+          queueStatus: 'pending',
+          issue: serializeJobIssue(nextIssue, { resolvedAt: Timestamp.now() }),
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.UPDATE, path);
+      }
+    },
+    [uid, surfaceWriteError],
+  );
+
+  const abortJobIssue = useCallback(
+    async (id: string): Promise<boolean> => {
+      if (!uid) return false;
+      const existing = jobsRef.current.find((j) => j.id === id);
+      if (
+        !existing ||
+        !existing.issue ||
+        (existing.status !== 'CHANGES_REQUESTED' &&
+          existing.status !== 'ISSUE' &&
+          existing.status !== 'PENDING' &&
+          existing.status !== 'WORKING')
+      ) {
+        return false;
+      }
+
+      const nowIso = new Date().toISOString();
+      const abortMsg: JobIssueMessage = {
+        id: makeSafeId('msg'),
+        sender: 'user',
+        kind: 'resolution',
+        body: 'User aborted this issue — job moved to Rejected.',
+        createdAt: nowIso,
+      };
+
+      const nextMessages =
+        existing.issue.messages.length < LIMITS.maxIssueMessages
+          ? [...existing.issue.messages, abortMsg]
+          : existing.issue.messages;
+
+      const nextIssue: JobIssueData = {
+        ...existing.issue,
+        state: 'ABORTED',
+        messages: nextMessages,
+        abortedAt: nowIso,
+        hasUnreadForAgent: false,
+        hasUnreadForUser: false,
+      };
+
+      const path = `users/${uid}/jobs/${id}`;
+      try {
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
+          status: 'ABORTED',
+          stage: 'queued',
+          queueStatus: 'pending',
+          abortedAt: serverTimestamp(),
+          issue: serializeJobIssue(nextIssue, { abortedAt: Timestamp.now() }),
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.UPDATE, path);
+      }
+    },
+    [uid, surfaceWriteError],
+  );
+
+  const markJobIssueSeen = useCallback(
+    async (id: string, viewer: 'user' | 'agent'): Promise<void> => {
+      if (!uid) return;
+      const existing = jobsRef.current.find((j) => j.id === id);
+      if (!existing || !existing.issue) return;
+      if (
+        existing.status === 'REJECTED' ||
+        existing.status === 'ABORTED' ||
+        existing.status === 'COMPLETED'
+      ) {
+        return;
+      }
+      if (viewer === 'agent' && !existing.issue.hasUnreadForAgent) return;
+      if (viewer === 'user' && !existing.issue.hasUnreadForUser) return;
+
+      const path = `users/${uid}/jobs/${id}`;
+      try {
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
+          [viewer === 'agent' ? 'issue.hasUnreadForAgent' : 'issue.hasUnreadForUser']: false,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        surfaceWriteError(error, OperationType.UPDATE, path);
+      }
+    },
+    [uid, surfaceWriteError],
+  );
+
+  const setQueueStatus = useCallback(
+    async (id: string, status: QueueStatus): Promise<boolean> => {
+      if (status === 'working') {
+        return pickUpQueuedJob(id);
+      }
+      return true;
+    },
+    [pickUpQueuedJob],
   );
 
   const pushJobUpdate = useCallback(
@@ -815,7 +1620,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             status: input.status,
             headline: truncate(input.headline, LIMITS.maxUpdateHeadline),
             summary: truncate(input.summary, LIMITS.maxUpdateSummary),
-            updatedAt: serverTimestamp(),
+            updatedAt: Timestamp.now(),
             read: false,
           },
           updatedAt: serverTimestamp(),
@@ -962,10 +1767,19 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       const message = truncate(input.message, LIMITS.maxIssueMessage);
       if (!targetJob || !message) return false;
 
-      const maxSerial = issuesRef.current.reduce((max, i) => Math.max(max, i.serialNumber), 0);
+      const createdBy: IssueSender = input.createdBy === 'user' ? 'user' : 'agent';
+      const source = input.source === 'job_feedback' ? 'job_feedback' : 'manual';
+      const currentIssues = issuesRef.current as IssueRecord[];
+      const maxSerial = currentIssues.reduce((max, i) => Math.max(max, i.serialNumber), 0);
       const nextIssueSerial = Math.min(maxSerial + 1, LIMITS.maxSerialNumber);
       const issueId = makeSafeId('iss');
       const path = `users/${uid}/issues/${issueId}`;
+      const initialEntry: IssueMessage = {
+        id: makeSafeId('msg'),
+        sender: createdBy,
+        body: message,
+        createdAt: new Date().toISOString(),
+      };
 
       try {
         await setDoc(doc(db, 'users', uid, 'issues', issueId), {
@@ -976,9 +1790,18 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           jobTitle: truncate(targetJob.title, LIMITS.maxTitle) || 'Untitled Job',
           company: truncate(targetJob.company, LIMITS.maxCompany),
           message,
-          userReply: '',
-          status: 'open',
-          repliedAt: null,
+          userReply: createdBy === 'user' ? message : '',
+          messages: [initialEntry],
+          status: 'waiting_for_user',
+          createdBy,
+          source,
+          repliedAt: createdBy === 'user' ? serverTimestamp() : null,
+          lastUserReplyAt: createdBy === 'user' ? serverTimestamp() : null,
+          lastAgentMessageAt: createdBy === 'agent' ? serverTimestamp() : null,
+          hasUnreadForAgent: createdBy === 'user',
+          hasUnreadForUser: createdBy === 'agent',
+          workingAt: null,
+          reviewedAt: null,
           resolvedAt: null,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -991,19 +1814,210 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     [uid, surfaceWriteError],
   );
 
-  const replyToIssue = useCallback(
-    async (id: string, userReply: string): Promise<boolean> => {
-      if (!uid) return false;
-      const safeReply = truncate(userReply, LIMITS.maxIssueReply);
-      if (!safeReply) return false;
-      const path = `users/${uid}/issues/${id}`;
+  // Atomically syncs Human Inputs on the job, resets queued job status to 'pending',
+  // and creates or appends to the job's AI Modifications <-> Human Inputs issue thread.
+  const submitJobFeedback = useCallback(
+    async (jobId: string, feedback: string): Promise<string | null> => {
+      if (!uid) return null;
+      const targetJob = jobsRef.current.find((j) => j.id === jobId);
+      const safeBody = truncate(feedback, LIMITS.maxIssueMessage);
+      const safeInputs = truncate(feedback, LIMITS.maxHumanInputs);
+      if (!targetJob || !safeBody) return null;
+
+      const currentIssues = issuesRef.current as IssueRecord[];
+      const existingThread = currentIssues
+        .filter(
+          (i) =>
+            i.jobId === jobId &&
+            i.source === 'job_feedback' &&
+            i.messages.length < LIMITS.maxIssueMessages,
+        )
+        .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())[0];
+
+      const nowIso = new Date().toISOString();
+      const jobDocRef = doc(db, 'users', uid, 'jobs', jobId);
+      const targetIssueId = existingThread ? existingThread.id : makeSafeId('iss');
+      const issueDocRef = doc(db, 'users', uid, 'issues', targetIssueId);
+
       try {
-        await updateDoc(doc(db, 'users', uid, 'issues', id), {
-          userReply: safeReply,
-          status: 'replied',
-          repliedAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        const batch = writeBatch(db);
+        const now = serverTimestamp();
+
+        const jobPatch: Record<string, unknown> = {
+          humanInputs: safeInputs,
+          updatedAt: now,
+        };
+        if (targetJob.stage === 'queued' && targetJob.queueStatus !== 'pending') {
+          jobPatch.queueStatus = 'pending';
+        }
+        batch.update(jobDocRef, jobPatch);
+
+        const userMsg: IssueMessage = {
+          id: makeSafeId('msg'),
+          sender: 'user',
+          body: safeBody,
+          createdAt: nowIso,
+        };
+
+        if (existingThread) {
+          const isLegacy = legacyIssueIdsRef.current.has(existingThread.id);
+          batch.update(issueDocRef, {
+            messages: isLegacy
+              ? [...existingThread.messages, userMsg].slice(-LIMITS.maxIssueMessages)
+              : arrayUnion(userMsg),
+            userReply: safeBody,
+            status: 'waiting_for_user',
+            repliedAt: now,
+            lastUserReplyAt: now,
+            hasUnreadForAgent: true,
+            hasUnreadForUser: false,
+            workingAt: null,
+            reviewedAt: null,
+            resolvedAt: null,
+            updatedAt: now,
+          });
+        } else {
+          const maxSerial = currentIssues.reduce((max, i) => Math.max(max, i.serialNumber), 0);
+          const nextIssueSerial = Math.min(maxSerial + 1, LIMITS.maxSerialNumber);
+          const aiMods = truncate(targetJob.aiModifications, LIMITS.maxIssueMessage);
+          const seedMessages: IssueMessage[] = aiMods
+            ? [
+                {
+                  id: makeSafeId('msg'),
+                  sender: 'agent',
+                  body: aiMods,
+                  createdAt: targetJob.createdAt || nowIso,
+                },
+                userMsg,
+              ]
+            : [userMsg];
+
+          batch.set(issueDocRef, {
+            ownerId: uid,
+            serialNumber: nextIssueSerial,
+            jobId: targetJob.id,
+            jobSerialNumber: Math.min(Math.max(1, targetJob.serialNumber), LIMITS.maxSerialNumber),
+            jobTitle: truncate(targetJob.title, LIMITS.maxTitle) || 'Untitled Job',
+            company: truncate(targetJob.company, LIMITS.maxCompany),
+            message: aiMods || safeBody,
+            userReply: safeBody,
+            messages: seedMessages,
+            status: 'waiting_for_user',
+            createdBy: 'user',
+            source: 'job_feedback',
+            repliedAt: now,
+            lastUserReplyAt: now,
+            lastAgentMessageAt: null,
+            hasUnreadForAgent: true,
+            hasUnreadForUser: false,
+            workingAt: null,
+            reviewedAt: null,
+            resolvedAt: null,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+
+        await batch.commit();
+        return targetIssueId;
+      } catch (error) {
+        surfaceWriteError(error, OperationType.WRITE, `users/${uid}/issues/${targetIssueId}`);
+        return null;
+      }
+    },
+    [uid, surfaceWriteError],
+  );
+
+  const sendIssueMessage = useCallback(
+    async (
+      id: string,
+      sender: IssueSender,
+      body: string,
+      nextStatus?: IssueStatus,
+    ): Promise<boolean> => {
+      if (!uid) return false;
+      const currentIssues = issuesRef.current as IssueRecord[];
+      const existing = currentIssues.find((i) => i.id === id);
+      const safeBody = truncate(body, LIMITS.maxIssueMessage);
+      if (!existing || !safeBody) return false;
+      if (existing.messages.length >= LIMITS.maxIssueMessages) {
+        setCloudError(
+          `This issue thread has reached the ${LIMITS.maxIssueMessages}-message limit. Open a new issue to continue.`,
+        );
+        return false;
+      }
+
+      const path = `users/${uid}/issues/${id}`;
+      const newEntry: IssueMessage = {
+        id: makeSafeId('msg'),
+        sender,
+        body: safeBody,
+        createdAt: new Date().toISOString(),
+      };
+
+      const isLegacy = legacyIssueIdsRef.current.has(id);
+      const messagesField = isLegacy
+        ? [...existing.messages, newEntry].slice(-LIMITS.maxIssueMessages)
+        : arrayUnion(newEntry);
+
+      try {
+        if (sender === 'user') {
+          const shouldReopenToPending =
+            existing.status === 'marked_for_review' || existing.status === 'resolved';
+          if (shouldReopenToPending) {
+            await updateDoc(doc(db, 'users', uid, 'issues', id), {
+              messages: messagesField,
+              userReply: safeBody,
+              status: 'waiting_for_user',
+              repliedAt: serverTimestamp(),
+              lastUserReplyAt: serverTimestamp(),
+              hasUnreadForAgent: true,
+              hasUnreadForUser: false,
+              workingAt: null,
+              reviewedAt: null,
+              resolvedAt: null,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            await updateDoc(doc(db, 'users', uid, 'issues', id), {
+              messages: messagesField,
+              userReply: safeBody,
+              repliedAt: serverTimestamp(),
+              lastUserReplyAt: serverTimestamp(),
+              hasUnreadForAgent: true,
+              hasUnreadForUser: false,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } else {
+          const targetStatus: IssueStatus =
+            nextStatus ??
+            (existing.status === 'resolved'
+              ? 'resolved'
+              : existing.source === 'job_feedback' || existing.status === 'working'
+                ? 'marked_for_review'
+                : 'waiting_for_user');
+          const agentPayload: Record<string, unknown> = {
+            messages: messagesField,
+            status: targetStatus,
+            lastAgentMessageAt: serverTimestamp(),
+            hasUnreadForUser: true,
+            hasUnreadForAgent: false,
+            resolvedAt: targetStatus === 'resolved' ? serverTimestamp() : null,
+            updatedAt: serverTimestamp(),
+          };
+          if (targetStatus === 'working' && existing.status !== 'working') {
+            agentPayload.workingAt = serverTimestamp();
+          } else if (targetStatus !== 'working') {
+            agentPayload.workingAt = null;
+          }
+          if (targetStatus === 'marked_for_review' && existing.status !== 'marked_for_review') {
+            agentPayload.reviewedAt = serverTimestamp();
+          } else if (targetStatus !== 'marked_for_review') {
+            agentPayload.reviewedAt = null;
+          }
+          await updateDoc(doc(db, 'users', uid, 'issues', id), agentPayload);
+        }
         return true;
       } catch (error) {
         return surfaceWriteError(error, OperationType.UPDATE, path);
@@ -1012,16 +2026,50 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     [uid, surfaceWriteError],
   );
 
-  const setIssueStatus = useCallback(
-    async (id: string, status: 'open' | 'resolved'): Promise<boolean> => {
-      if (!uid) return false;
+  const markIssueSeen = useCallback(
+    async (id: string, viewer: IssueSender): Promise<void> => {
+      if (!uid) return;
+      const currentIssues = issuesRef.current as IssueRecord[];
+      const existing = currentIssues.find((i) => i.id === id);
+      if (!existing) return;
+      if (viewer === 'agent' && !existing.hasUnreadForAgent) return;
+      if (viewer === 'user' && !existing.hasUnreadForUser) return;
       const path = `users/${uid}/issues/${id}`;
       try {
         await updateDoc(doc(db, 'users', uid, 'issues', id), {
-          status,
-          resolvedAt: status === 'resolved' ? serverTimestamp() : null,
+          [viewer === 'agent' ? 'hasUnreadForAgent' : 'hasUnreadForUser']: false,
           updatedAt: serverTimestamp(),
         });
+      } catch (error) {
+        surfaceWriteError(error, OperationType.UPDATE, path);
+      }
+    },
+    [uid, surfaceWriteError],
+  );
+
+  const setIssueStatus = useCallback(
+    async (id: string, status: IssueStatus, actor: IssueSender = 'agent'): Promise<boolean> => {
+      if (!uid) return false;
+      const currentIssues = issuesRef.current as IssueRecord[];
+      const existing = currentIssues.find((i) => i.id === id);
+      if (existing && existing.status === status) return true;
+      const path = `users/${uid}/issues/${id}`;
+      const payload: Record<string, unknown> = {
+        status,
+        workingAt: status === 'working' ? serverTimestamp() : null,
+        reviewedAt: status === 'marked_for_review' ? serverTimestamp() : null,
+        resolvedAt: status === 'resolved' ? serverTimestamp() : null,
+        updatedAt: serverTimestamp(),
+      };
+      if (actor === 'user') {
+        payload.hasUnreadForAgent = true;
+        payload.hasUnreadForUser = false;
+      } else if (status === 'marked_for_review') {
+        payload.hasUnreadForUser = true;
+        payload.hasUnreadForAgent = false;
+      }
+      try {
+        await updateDoc(doc(db, 'users', uid, 'issues', id), payload);
         return true;
       } catch (error) {
         return surfaceWriteError(error, OperationType.UPDATE, path);
@@ -1063,18 +2111,21 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           aiModifications: truncate(job.aiModifications, LIMITS.maxAiModifications),
           humanInputs: truncate(job.humanInputs, LIMITS.maxHumanInputs),
           documents: sanitizeJobDocuments(job.documents),
+          status: job.status,
           stage: job.stage,
           queueStatus: job.queueStatus,
+          issue: job.issue ? serializeJobIssue(job.issue) : null,
           createdByAgent: job.createdByAgent,
-          approvedAt: job.approvedAt ? Timestamp.fromDate(new Date(job.approvedAt)) : null,
-          processedAt: job.processedAt ? Timestamp.fromDate(new Date(job.processedAt)) : null,
+          approvedAt: isoToTimestamp(job.approvedAt),
+          processedAt: isoToTimestamp(job.processedAt),
+          completedAt: isoToTimestamp(job.completedAt),
+          rejectedAt: isoToTimestamp(job.rejectedAt),
+          abortedAt: isoToTimestamp(job.abortedAt),
           update: {
             status: job.update.status,
             headline: truncate(job.update.headline, LIMITS.maxUpdateHeadline),
             summary: truncate(job.update.summary, LIMITS.maxUpdateSummary),
-            updatedAt: job.update.updatedAt
-              ? Timestamp.fromDate(new Date(job.update.updatedAt))
-              : null,
+            updatedAt: isoToTimestamp(job.update.updatedAt),
             read: job.update.read,
           },
           createdAt: serverTimestamp(),
@@ -1106,8 +2157,54 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     }
   }, [uid, surfaceWriteError]);
 
+  const savePreferences = useCallback(
+    async (values: PreferenceValues): Promise<boolean> => {
+      if (!uid) return false;
+      const path = `users/${uid}/preferences/profile`;
+      const payload: Record<string, unknown> = {
+        updatedAt: serverTimestamp(),
+      };
+      for (const field of ALL_PREFERENCE_FIELDS) {
+        if (field.type === 'static') {
+          payload[field.key] = field.staticValue ?? '';
+          continue;
+        }
+        const raw = values[field.key] ?? '';
+        payload[field.key] =
+          field.type === 'url'
+            ? normalizeSafeUrl(raw)
+            : truncate(raw, field.maxLength);
+      }
+      try {
+        const docRef = doc(db, 'users', uid, 'preferences', 'profile');
+        let exists = preferencesExistsRef.current;
+        if (!exists) {
+          const existingSnap = await getDoc(docRef);
+          exists = existingSnap.exists();
+          preferencesExistsRef.current = exists;
+        }
+        if (exists) {
+          await updateDoc(docRef, payload);
+        } else {
+          await setDoc(docRef, {
+            ownerId: uid,
+            ...payload,
+            createdAt: serverTimestamp(),
+          });
+          preferencesExistsRef.current = true;
+        }
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.WRITE, path);
+      }
+    },
+    [uid, surfaceWriteError],
+  );
+
   const dataLoading = Boolean(
-    user && emailVerified && (!workspaceReady || !jobsLoaded || !docsLoaded || !issuesLoaded),
+    user &&
+      emailVerified &&
+      (!workspaceReady || !jobsLoaded || !docsLoaded || !issuesLoaded || !preferencesLoaded),
   );
 
   const value = useMemo<AppStoreContextValue>(
@@ -1125,6 +2222,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       jobs,
       masterDocuments,
       issues,
+      preferences,
       signInWithGoogle,
       signOutAccount,
       enterUserPortal,
@@ -1137,6 +2235,17 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       updateHumanInputs,
       updateJobDocuments,
       approveJob,
+      giveJobFeedback,
+      pickUpQueuedJob,
+      completeJob,
+      raiseAgentIssue,
+      pickUpIssue,
+      replyUserIssue,
+      replyAgentIssueChanges,
+      askAgentIssueQuestion,
+      resolveJobIssue,
+      abortJobIssue,
+      markJobIssueSeen,
       setQueueStatus,
       pushJobUpdate,
       simulateRandomUpdate,
@@ -1146,9 +2255,12 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       updateMasterDoc,
       deleteMasterDoc,
       createIssue,
-      replyToIssue,
+      submitJobFeedback,
+      sendIssueMessage,
+      markIssueSeen,
       setIssueStatus,
       deleteIssue,
+      savePreferences,
       loadSampleData,
     }),
     [
@@ -1165,6 +2277,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       jobs,
       masterDocuments,
       issues,
+      preferences,
       signInWithGoogle,
       signOutAccount,
       enterUserPortal,
@@ -1177,6 +2290,17 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       updateHumanInputs,
       updateJobDocuments,
       approveJob,
+      giveJobFeedback,
+      pickUpQueuedJob,
+      completeJob,
+      raiseAgentIssue,
+      pickUpIssue,
+      replyUserIssue,
+      replyAgentIssueChanges,
+      askAgentIssueQuestion,
+      resolveJobIssue,
+      abortJobIssue,
+      markJobIssueSeen,
       setQueueStatus,
       pushJobUpdate,
       simulateRandomUpdate,
@@ -1186,9 +2310,12 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       updateMasterDoc,
       deleteMasterDoc,
       createIssue,
-      replyToIssue,
+      submitJobFeedback,
+      sendIssueMessage,
+      markIssueSeen,
       setIssueStatus,
       deleteIssue,
+      savePreferences,
       loadSampleData,
     ],
   );

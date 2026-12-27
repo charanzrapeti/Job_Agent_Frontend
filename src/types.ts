@@ -1,10 +1,25 @@
 export type UserRole = 'user' | 'agent' | null;
 
-export type UserPage = 'jobs' | 'documents';
+export type UserPage = 'jobs' | 'updates' | 'documents' | 'preferences';
 
-export type UserJobsTab = 'filtered' | 'queue' | 'updates' | 'issues';
+export type WorkflowTab = 'filtered' | 'queue' | 'issues' | 'completed';
 
-export type AgentTab = 'assigned' | 'pending' | 'issues';
+export type UserJobsTab = WorkflowTab;
+
+export type AgentTab = WorkflowTab | 'user_details';
+
+export type JobStatus =
+  | 'FILTERED'
+  | 'QUEUED'
+  | 'PROCESSING'
+  | 'CHANGES_REQUESTED'
+  | 'ISSUE'
+  | 'PENDING'
+  | 'WORKING'
+  | 'RESOLVED'
+  | 'COMPLETED'
+  | 'REJECTED'
+  | 'ABORTED';
 
 export type JobStage = 'filtered' | 'queued';
 
@@ -13,6 +28,49 @@ export type QueueStatus = 'pending' | 'working' | 'done';
 export type UpdateStatus = 'waiting' | 'update' | 'interview' | 'rejected';
 
 export type DocumentCategory = 'cv' | 'motivation_letter' | 'others';
+
+export type IssueSender = 'agent' | 'user';
+
+export type IssueRaiser = 'user' | 'agent';
+
+export type JobIssueState =
+  | 'CHANGES_REQUESTED'
+  | 'ISSUE'
+  | 'PENDING'
+  | 'WORKING'
+  | 'RESOLVED'
+  | 'ABORTED';
+
+export type IssueMessageKind =
+  | 'feedback'
+  | 'issue_report'
+  | 'changes_reply'
+  | 'question'
+  | 'reply'
+  | 'resolution';
+
+export interface JobIssueMessage {
+  id: string;
+  sender: IssueSender;
+  kind: IssueMessageKind;
+  body: string;
+  createdAt: string;
+}
+
+export interface JobIssueData {
+  issueType: IssueRaiser;
+  raisedBy: IssueRaiser;
+  state: JobIssueState;
+  messages: JobIssueMessage[];
+  userRepliedToCurrentIssue: boolean;
+  lastUserReplyAt: string | null;
+  lastAgentMessageAt: string | null;
+  hasUnreadForUser: boolean;
+  hasUnreadForAgent: boolean;
+  workingAt: string | null;
+  resolvedAt: string | null;
+  abortedAt: string | null;
+}
 
 export interface JobDocument {
   id: string;
@@ -43,11 +101,17 @@ export interface JobRecord {
   aiModifications: string;
   humanInputs: string;
   documents: JobDocument[];
+  status: JobStatus;
   stage: JobStage;
   queueStatus: QueueStatus;
+  issue: JobIssueData | null;
   createdAt: string;
+  updatedAt: string;
   approvedAt: string | null;
   processedAt: string | null;
+  completedAt: string | null;
+  rejectedAt: string | null;
+  abortedAt: string | null;
   createdByAgent: boolean;
   update: JobUpdateInfo;
 }
@@ -89,7 +153,16 @@ export interface PushUpdateInput {
   summary: string;
 }
 
-export type IssueStatus = 'open' | 'replied' | 'resolved';
+// Legacy Issue collection types retained for backward-compatible store mapping
+export type IssueStatus = 'waiting_for_user' | 'working' | 'marked_for_review' | 'resolved';
+export type IssueSource = 'manual' | 'job_feedback';
+
+export interface IssueMessage {
+  id: string;
+  sender: IssueSender;
+  body: string;
+  createdAt: string;
+}
 
 export interface IssueRecord {
   id: string;
@@ -100,8 +173,17 @@ export interface IssueRecord {
   company: string;
   message: string;
   userReply: string;
+  messages: IssueMessage[];
   status: IssueStatus;
+  createdBy: IssueSender;
+  source: IssueSource;
   repliedAt: string | null;
+  lastUserReplyAt: string | null;
+  lastAgentMessageAt: string | null;
+  hasUnreadForAgent: boolean;
+  hasUnreadForUser: boolean;
+  workingAt: string | null;
+  reviewedAt: string | null;
   resolvedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -110,6 +192,13 @@ export interface IssueRecord {
 export interface CreateIssueInput {
   jobId: string;
   message: string;
+  createdBy?: IssueSender;
+  source?: IssueSource;
+}
+
+export interface UserPreferencesRecord {
+  values: Record<string, string>;
+  updatedAt: string | null;
 }
 
 export interface SharedDataSnapshot {

@@ -110,7 +110,7 @@
         "description": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 20000,
+          "maxLength": 100000,
           "description": "Full job description text."
         },
         "aiModifications": {
@@ -129,15 +129,36 @@
           "type": "array",
           "description": "Bounded list (max 10) of tailored Overleaf document metadata entries (type, title, url, description)."
         },
+        "status": {
+          "type": "string",
+          "enum": [
+            "FILTERED",
+            "QUEUED",
+            "PROCESSING",
+            "CHANGES_REQUESTED",
+            "ISSUE",
+            "PENDING",
+            "WORKING",
+            "RESOLVED",
+            "COMPLETED",
+            "REJECTED",
+            "ABORTED"
+          ],
+          "description": "Authoritative workflow job status controlling which tab the job appears in and which actions each actor may perform."
+        },
         "stage": {
           "type": "string",
           "enum": ["filtered", "queued"],
-          "description": "Pipeline stage: filtered (awaiting review) or queued (approved)."
+          "description": "Legacy pipeline stage mirrored for compatibility: filtered when FILTERED, otherwise queued."
         },
         "queueStatus": {
           "type": "string",
           "enum": ["pending", "working", "done"],
-          "description": "Execution status once approved into the queue."
+          "description": "Legacy execution status mirrored for compatibility: working when PROCESSING, otherwise pending."
+        },
+        "issue": {
+          "type": "object",
+          "description": "Embedded single-thread issue state for this job (issueType, raisedBy, state, messages, userRepliedToCurrentIssue, unread flags, timestamps), or null."
         },
         "createdByAgent": {
           "type": "boolean",
@@ -151,7 +172,22 @@
         "processedAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server timestamp when queueStatus reached done, or null."
+          "description": "Legacy timestamp, or null."
+        },
+        "rejectedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the user rejected a FILTERED job (terminal REJECTED), or null."
+        },
+        "abortedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the user aborted an issue (terminal ABORTED), or null."
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the agent marked the job application completed (COMPLETED), or null."
         },
         "update": {
           "type": "object",
@@ -240,7 +276,7 @@
     },
     "Issue": {
       "title": "Issue",
-      "description": "An issue reported by the Agent for a specific job, with a human reply forwarded back by the User.",
+      "description": "A conversational issue thread between the Agent and User tied to a specific job, with 3-stage status tracking and real-time reply notifications.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -281,28 +317,70 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 5000,
-          "description": "Issue description written by the agent."
+          "description": "Initial issue description written by the agent."
         },
         "userReply": {
           "type": "string",
           "minLength": 0,
           "maxLength": 5000,
-          "description": "Human input reply forwarded by the user to the agent."
+          "description": "Latest human input reply sent by the user to the agent."
+        },
+        "messages": {
+          "type": "array",
+          "description": "Bounded conversational thread (max 100 entries) of { id, sender: 'agent'|'user', body, createdAt } items."
         },
         "status": {
           "type": "string",
-          "enum": ["open", "replied", "resolved"],
-          "description": "Issue resolution state."
+          "enum": ["waiting_for_user", "working", "marked_for_review", "resolved", "open", "replied"],
+          "description": "Issue stage: waiting_for_user (Pending), working (Working on issue), marked_for_review (Marked for Review), or resolved (Resolved); open/replied kept for legacy compatibility."
+        },
+        "createdBy": {
+          "type": "string",
+          "enum": ["agent", "user"],
+          "description": "Who opened the issue thread (defaults to agent for legacy documents)."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["manual", "job_feedback"],
+          "description": "Origin of the issue thread: manual issue report or job_feedback from the Human Inputs section."
         },
         "repliedAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server timestamp when user forwarded their reply, or null."
+          "description": "Server timestamp of the latest user reply, or null."
+        },
+        "lastUserReplyAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated strictly when the user sends a reply or feedback (used to sort Agent issues), or null."
+        },
+        "lastAgentMessageAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated when the agent opens the issue or sends a reply, or null."
+        },
+        "hasUnreadForAgent": {
+          "type": "boolean",
+          "description": "True when the user has replied or submitted feedback and the agent has not yet viewed the latest message."
+        },
+        "hasUnreadForUser": {
+          "type": "boolean",
+          "description": "True when the agent opened the issue, replied, or marked it for review and the user has not yet viewed the latest message."
+        },
+        "workingAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the agent switched the issue stage to working, or null."
+        },
+        "reviewedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the agent marked the issue for user review, or null."
         },
         "resolvedAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server timestamp when agent marked the issue resolved, or null."
+          "description": "Server timestamp when the issue was marked resolved, or null."
         },
         "createdAt": {
           "type": "string",
@@ -330,6 +408,86 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Owner-editable static job application profile & preferences (personal details, address, work authorization, availability, compensation, education, experience, links, optional EEO answers) referenced read-only by the Agent.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "firstName": { "type": "string", "maxLength": 100 },
+        "middleName": { "type": "string", "maxLength": 100 },
+        "lastName": { "type": "string", "maxLength": 100 },
+        "preferredName": { "type": "string", "maxLength": 100 },
+        "pronouns": { "type": "string", "maxLength": 60 },
+        "email": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 60 },
+        "secondaryPhone": { "type": "string", "maxLength": 60 },
+        "dateOfBirth": { "type": "string", "maxLength": 20 },
+        "nationality": { "type": "string", "maxLength": 120 },
+        "streetAddress": { "type": "string", "maxLength": 240 },
+        "addressLine2": { "type": "string", "maxLength": 240 },
+        "city": { "type": "string", "maxLength": 120 },
+        "stateProvince": { "type": "string", "maxLength": 120 },
+        "postalCode": { "type": "string", "maxLength": 40 },
+        "country": { "type": "string", "maxLength": 120 },
+        "currentLocation": { "type": "string", "maxLength": 200 },
+        "willingToRelocate": { "type": "string", "maxLength": 20 },
+        "relocationLocations": { "type": "string", "maxLength": 400 },
+        "workAuthorized": { "type": "string", "maxLength": 20 },
+        "requiresSponsorship": { "type": "string", "maxLength": 20 },
+        "visaStatus": { "type": "string", "maxLength": 200 },
+        "workPermitCountries": { "type": "string", "maxLength": 300 },
+        "driversLicense": { "type": "string", "maxLength": 20 },
+        "driversLicenseDetails": { "type": "string", "maxLength": 160 },
+        "preferredWorkMode": { "type": "string", "maxLength": 20 },
+        "employmentType": { "type": "string", "maxLength": 160 },
+        "hoursPerWeek": { "type": "string", "maxLength": 40 },
+        "earliestStartDate": { "type": "string", "maxLength": 40 },
+        "noticePeriod": { "type": "string", "maxLength": 120 },
+        "willingToTravel": { "type": "string", "maxLength": 20 },
+        "shiftFlexibility": { "type": "string", "maxLength": 20 },
+        "desiredRoles": { "type": "string", "maxLength": 400 },
+        "preferredIndustries": { "type": "string", "maxLength": 400 },
+        "salaryCurrency": { "type": "string", "maxLength": 16 },
+        "expectedAnnualSalary": { "type": "string", "maxLength": 80 },
+        "minimumAnnualSalary": { "type": "string", "maxLength": 80 },
+        "expectedHourlyRate": { "type": "string", "maxLength": 80 },
+        "compensationNotes": { "type": "string", "maxLength": 600 },
+        "highestEducation": { "type": "string", "maxLength": 160 },
+        "degreeField": { "type": "string", "maxLength": 200 },
+        "university": { "type": "string", "maxLength": 240 },
+        "graduationYear": { "type": "string", "maxLength": 20 },
+        "gpaGrade": { "type": "string", "maxLength": 60 },
+        "certifications": { "type": "string", "maxLength": 2000 },
+        "yearsOfExperience": { "type": "string", "maxLength": 40 },
+        "currentTitle": { "type": "string", "maxLength": 160 },
+        "currentEmployer": { "type": "string", "maxLength": 160 },
+        "languages": { "type": "string", "maxLength": 600 },
+        "coreSkills": { "type": "string", "maxLength": 2000 },
+        "linkedinUrl": { "type": "string", "maxLength": 2048 },
+        "githubUrl": { "type": "string", "maxLength": 2048 },
+        "portfolioUrl": { "type": "string", "maxLength": 2048 },
+        "resumeHeadline": { "type": "string", "maxLength": 300 },
+        "otherLinks": { "type": "string", "maxLength": 2000 },
+        "gender": { "type": "string", "maxLength": 100 },
+        "ethnicity": { "type": "string", "maxLength": 160 },
+        "veteranStatus": { "type": "string", "maxLength": 120 },
+        "disabilityStatus": { "type": "string", "maxLength": 200 },
+        "referralSource": { "type": "string", "maxLength": 200 },
+        "accommodationsNeeded": { "type": "string", "maxLength": 1000 },
+        "references": { "type": "string", "maxLength": 2000 },
+        "additionalNotes": { "type": "string", "maxLength": 5000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -348,6 +506,10 @@
     "/users/{userId}/issues/{issueId}": {
       "schema": { "$ref": "#/entities/Issue" },
       "description": "Owner-isolated issues raised by the Agent for specific jobs, synced in real time with the User web and Android apps."
+    },
+    "/users/{userId}/preferences/{prefId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Owner-isolated static job application profile/preferences (doc ID: 'profile'), editable by the User and viewed read-only by the Agent."
     }
   }
 }

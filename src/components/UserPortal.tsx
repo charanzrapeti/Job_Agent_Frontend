@@ -1,8 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, App, Button, Drawer, Empty, Popconfirm, Spin, Table, Tabs } from 'antd';
+import {
+  Alert,
+  App,
+  Button,
+  Drawer,
+  Empty,
+  Popconfirm,
+  Spin,
+  Table,
+  Tabs,
+} from 'antd';
 import type { TableColumnsType } from 'antd';
 import {
   ArrowLeftRight,
+  Bell,
   BellRing,
   Bot,
   Briefcase,
@@ -11,27 +22,29 @@ import {
   FileText,
   LogOut,
   Menu,
+  UserCog,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
-import type { IssueRecord, IssueStatus, JobRecord, QueueStatus, UserJobsTab, UserPage } from '../types';
+import type { JobRecord, JobStatus, UserJobsTab, UserPage } from '../types';
 import {
   formatSerial,
   formatTimestamp,
-  IssueStatusText,
-  QueueStatusText,
+  getJobTabForStatus,
+  IssueRaiserBadge,
+  JOB_TAB_LABELS,
+  JobStatusText,
   UpdateStatusText,
 } from './StatusIndicator';
-import { IssueDetailView } from './IssueDetailView';
 import { JobDetailView } from './JobDetailView';
 import { MyDocumentsView } from './MyDocumentsView';
+import { PreferencesView } from './PreferencesView';
 
-const TAB_ORDER: UserJobsTab[] = ['filtered', 'queue', 'updates', 'issues'];
+const TAB_ORDER: UserJobsTab[] = ['filtered', 'queue', 'issues', 'completed'];
 
 export function UserPortal() {
   const {
     user,
     jobs,
-    issues,
     dataLoading,
     cloudError,
     sampleSeeded,
@@ -40,10 +53,13 @@ export function UserPortal() {
     agentLastSeenAt,
     exitPortal,
     signOutAccount,
-    updateHumanInputs,
     approveJob,
     rejectJob,
-    replyToIssue,
+    giveJobFeedback,
+    replyUserIssue,
+    resolveJobIssue,
+    abortJobIssue,
+    markJobIssueSeen,
     simulateRandomUpdate,
     markUpdateRead,
     markAllUpdatesRead,
@@ -55,15 +71,17 @@ export function UserPortal() {
   const [activePage, setActivePage] = useState<UserPage>('jobs');
   const [activeTab, setActiveTab] = useState<UserJobsTab>('filtered');
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
-  const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null);
-  const [queueFilter, setQueueFilter] = useState<'all' | QueueStatus>('all');
+  const [queueFilter, setQueueFilter] = useState<'all' | 'QUEUED' | 'PROCESSING'>('all');
   const [expandedUpdateId, setExpandedUpdateId] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
 
   const touchStartX = useRef<number | null>(null);
   const touchStartY = useRef<number | null>(null);
   const seenUpdateTimestamps = useRef<Record<string, string | null>>({});
-  const seenIssueIds = useRef<Set<string> | null>(null);
+  const seenJobWorkflowState = useRef<
+    Record<string, { status: JobStatus; lastAgentMsgAt: string | null }>
+  >({});
+  const workflowInitRef = useRef(false);
 
   useEffect(() => {
     if (!dataLoading && selectedJobId && !jobs.some((j) => j.id === selectedJobId)) {
@@ -72,6 +90,7 @@ export function UserPortal() {
     }
   }, [dataLoading, jobs, selectedJobId, message]);
 
+  // Real-time notifications for employer email updates
   useEffect(() => {
     if (dataLoading) return;
     const prevMap = seenUpdateTimestamps.current;
@@ -94,9 +113,8 @@ export function UserPortal() {
           placement: 'topRight',
           duration: 5,
           onClick: () => {
-            setActivePage('jobs');
             setSelectedJobId(null);
-            setActiveTab('updates');
+            setActivePage('updates');
             setExpandedUpdateId(job.id);
             void markUpdateRead(job.id);
           },
@@ -106,60 +124,156 @@ export function UserPortal() {
     }
   }, [dataLoading, jobs, notification, markUpdateRead]);
 
-  useEffect(() => {
-    if (!dataLoading && selectedIssueId && !issues.some((i) => i.id === selectedIssueId)) {
-      setSelectedIssueId(null);
-      message.info('This issue was removed from Firestore.');
-    }
-  }, [dataLoading, issues, selectedIssueId, message]);
-
+  // Real-time notifications for Agent issue events (ISSUE, WORKING->PENDING, Agent RESOLVED->QUEUED)
   useEffect(() => {
     if (dataLoading) return;
-    if (seenIssueIds.current === null) {
-      seenIssueIds.current = new Set(issues.map((i) => i.id));
+    if (!workflowInitRef.current) {
+      const init: Record<string, { status: JobStatus; lastAgentMsgAt: string | null }> = {};
+      for (const job of jobs) {
+        init[job.id] = {
+          status: job.status,
+          lastAgentMsgAt: job.issue?.lastAgentMessageAt ?? null,
+        };
+      }
+      seenJobWorkflowState.current = init;
+      workflowInitRef.current = true;
       return;
     }
-    for (const issue of issues) {
-      if (!seenIssueIds.current.has(issue.id) && issue.status === 'open') {
-        notification.error({
-          title: `New issue on Job #${formatSerial(issue.jobSerialNumber)}`,
-          description: issue.jobTitle,
-          placement: 'topRight',
-          duration: 6,
-          onClick: () => {
-            setActivePage('jobs');
-            setSelectedJobId(null);
-            setActiveTab('issues');
-            setSelectedIssueId(issue.id);
-          },
-        });
+
+    const prevMap = seenJobWorkflowState.current;
+    for (const job of jobs) {
+      const prev = prevMap[job.id];
+      const nextAgentTs = job.issue?.lastAgentMessageAt ?? null;
+      if (prev) {
+        const statusChanged = prev.status !== job.status;
+        const newAgentMsg = Boolean(nextAgentTs && nextAgentTs !== prev.lastAgentMsgAt);
+        if (job.status === 'ISSUE' && statusChanged) {
+          notification.warning({
+            title: `Agent raised an issue on #${formatSerial(job.serialNumber)}`,
+            description: `${job.title} — status is now ISSUE`,
+            placement: 'topRight',
+            duration: 6,
+            onClick: () => {
+              setActivePage('jobs');
+              setActiveTab('issues');
+              setSelectedJobId(job.id);
+            },
+          });
+        } else if (job.status === 'PENDING' && (newAgentMsg || prev.status === 'WORKING')) {
+          notification.info({
+            title: `Agent responded on #${formatSerial(job.serialNumber)}`,
+            description: `${job.title} — awaiting your review or reply (PENDING)`,
+            placement: 'topRight',
+            duration: 6,
+            onClick: () => {
+              setActivePage('jobs');
+              setActiveTab('issues');
+              setSelectedJobId(job.id);
+            },
+          });
+        } else if (
+          job.status === 'QUEUED' &&
+          prev.status === 'WORKING' &&
+          job.issue?.issueType === 'agent'
+        ) {
+          notification.success({
+            title: `Agent resolved issue on #${formatSerial(job.serialNumber)}`,
+            description: `${job.title} — moved automatically to Approved / Queue (QUEUED)`,
+            placement: 'topRight',
+            duration: 6,
+            onClick: () => {
+              setActivePage('jobs');
+              setActiveTab('queue');
+              setSelectedJobId(job.id);
+            },
+          });
+        } else if (job.status === 'COMPLETED' && prev.status === 'PROCESSING') {
+          notification.success({
+            title: `Application completed for #${formatSerial(job.serialNumber)}`,
+            description: `${job.title} — moved to Completed`,
+            placement: 'topRight',
+            duration: 6,
+            onClick: () => {
+              setActivePage('jobs');
+              setActiveTab('completed');
+              setSelectedJobId(job.id);
+            },
+          });
+        }
       }
-      seenIssueIds.current.add(issue.id);
+      prevMap[job.id] = {
+        status: job.status,
+        lastAgentMsgAt: nextAgentTs,
+      };
     }
-  }, [dataLoading, issues, notification]);
+  }, [dataLoading, jobs, notification]);
 
   const filteredJobs = useMemo(
     () =>
       jobs
-        .filter((j) => j.stage === 'filtered')
+        .filter((j) => getJobTabForStatus(j.status) === 'filtered')
         .sort((a, b) => a.serialNumber - b.serialNumber),
     [jobs],
   );
 
-  const queuedJobs = useMemo(() => {
-    const list = jobs
-      .filter((j) => j.stage === 'queued')
-      .sort((a, b) => {
-        const ta = a.approvedAt ? new Date(a.approvedAt).getTime() : 0;
-        const tb = b.approvedAt ? new Date(b.approvedAt).getTime() : 0;
-        return tb - ta;
-      });
-    if (queueFilter === 'all') return list;
-    return list.filter((j) => j.queueStatus === queueFilter);
-  }, [jobs, queueFilter]);
+  const allQueuedJobs = useMemo(
+    () =>
+      jobs
+        .filter((j) => getJobTabForStatus(j.status) === 'queue')
+        .sort((a, b) => {
+          if (a.status !== b.status) return a.status === 'PROCESSING' ? -1 : 1;
+          const ta = a.approvedAt ? new Date(a.approvedAt).getTime() : 0;
+          const tb = b.approvedAt ? new Date(b.approvedAt).getTime() : 0;
+          return tb - ta;
+        }),
+    [jobs],
+  );
 
-  const allQueuedCount = useMemo(
-    () => jobs.filter((j) => j.stage === 'queued').length,
+  const visibleQueuedJobs = useMemo(() => {
+    if (queueFilter === 'all') return allQueuedJobs;
+    return allQueuedJobs.filter((j) => j.status === queueFilter);
+  }, [allQueuedJobs, queueFilter]);
+
+  const issueJobs = useMemo(() => {
+    const rank: Record<string, number> = {
+      ISSUE: 0,
+      PENDING: 1,
+      WORKING: 2,
+      CHANGES_REQUESTED: 3,
+    };
+    return jobs
+      .filter((j) => getJobTabForStatus(j.status) === 'issues')
+      .sort((a, b) => {
+        const aUnread = Boolean(a.issue?.hasUnreadForUser);
+        const bUnread = Boolean(b.issue?.hasUnreadForUser);
+        if (aUnread !== bUnread) return aUnread ? -1 : 1;
+        const ra = rank[a.status] ?? 9;
+        const rb = rank[b.status] ?? 9;
+        if (ra !== rb) return ra - rb;
+        return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+      });
+  }, [jobs]);
+
+  const actionNeededIssuesCount = useMemo(
+    () =>
+      issueJobs.filter(
+        (j) =>
+          j.status === 'ISSUE' ||
+          j.status === 'PENDING' ||
+          Boolean(j.issue?.hasUnreadForUser),
+      ).length,
+    [issueJobs],
+  );
+
+  const completedJobs = useMemo(
+    () =>
+      jobs
+        .filter((j) => getJobTabForStatus(j.status) === 'completed')
+        .sort((a, b) => {
+          const ta = new Date(a.completedAt || a.processedAt || a.updatedAt).getTime();
+          const tb = new Date(b.completedAt || b.processedAt || b.updatedAt).getTime();
+          return tb - ta;
+        }),
     [jobs],
   );
 
@@ -188,24 +302,6 @@ export function UserPortal() {
     [jobs, selectedJobId],
   );
 
-  const selectedIssue = useMemo(
-    () => (selectedIssueId ? issues.find((i) => i.id === selectedIssueId) || null : null),
-    [issues, selectedIssueId],
-  );
-
-  const openIssuesCount = useMemo(
-    () => issues.filter((i) => i.status === 'open').length,
-    [issues],
-  );
-
-  const sortedIssues = useMemo(() => {
-    const rank: Record<IssueStatus, number> = { open: 0, replied: 1, resolved: 2 };
-    return [...issues].sort((a, b) => {
-      if (rank[a.status] !== rank[b.status]) return rank[a.status] - rank[b.status];
-      return b.serialNumber - a.serialNumber;
-    });
-  }, [issues]);
-
   const handleTouchStart = (e: React.TouchEvent) => {
     touchStartX.current = e.touches[0].clientX;
     touchStartY.current = e.touches[0].clientY;
@@ -227,24 +323,24 @@ export function UserPortal() {
     }
   };
 
-  const handleApprove = async (id: string, humanInputs: string) => {
+  const handleApprove = async (id: string, humanInputs: string): Promise<boolean> => {
     const ok = await approveJob(id, humanInputs);
     if (ok) {
-      message.success('Approved — synced to Queue and Agent Pending Actions');
       setSelectedJobId(null);
       setActiveTab('queue');
       setQueueFilter('all');
     }
+    return ok;
   };
 
-  const handleReject = async (id: string) => {
+  const handleReject = async (id: string): Promise<boolean> => {
     const ok = await rejectJob(id);
     if (ok) {
-      message.success('Job rejected and deleted from Firestore');
       if (selectedJobId === id) {
         setSelectedJobId(null);
       }
     }
+    return ok;
   };
 
   const handleSimulateUpdate = async () => {
@@ -291,6 +387,13 @@ export function UserPortal() {
       ),
     },
     {
+      title: 'Status',
+      dataIndex: 'status',
+      key: 'status',
+      width: 140,
+      render: (status: JobStatus) => <JobStatusText status={status} />,
+    },
+    {
       title: '',
       key: 'actions',
       width: 228,
@@ -298,11 +401,14 @@ export function UserPortal() {
       render: (_: unknown, record: JobRecord) => (
         <div className="inline-flex items-center justify-end gap-2">
           <Popconfirm
-            title="Reject and delete this job?"
-            description="It will be deleted from Firestore for both User and Agent."
-            okText="Reject & Delete"
+            title="Reject this job?"
+            description="Marks this job as REJECTED and removes it from Filtered (end of cycle)."
+            okText="Reject"
             okButtonProps={{ danger: true }}
-            onConfirm={() => void handleReject(record.id)}
+            onConfirm={async () => {
+              const ok = await handleReject(record.id);
+              if (ok) message.success('Job marked as REJECTED');
+            }}
           >
             <Button danger type="text" className="h-9 px-3 whitespace-nowrap">
               Reject
@@ -325,7 +431,7 @@ export function UserPortal() {
       title: '#',
       dataIndex: 'serialNumber',
       key: 'serialNumber',
-      width: 72,
+      width: 68,
       render: (num: number) => (
         <span className="font-mono-num text-sm text-slate-500">{formatSerial(num)}</span>
       ),
@@ -351,10 +457,10 @@ export function UserPortal() {
     },
     {
       title: 'Status',
-      dataIndex: 'queueStatus',
-      key: 'queueStatus',
-      width: 132,
-      render: (status: QueueStatus) => <QueueStatusText status={status} />,
+      dataIndex: 'status',
+      key: 'status',
+      width: 150,
+      render: (status: JobStatus) => <JobStatusText status={status} />,
     },
     {
       title: '',
@@ -373,7 +479,7 @@ export function UserPortal() {
     },
   ];
 
-  const issueColumns: TableColumnsType<IssueRecord> = [
+  const issueColumns: TableColumnsType<JobRecord> = [
     {
       title: '#',
       dataIndex: 'serialNumber',
@@ -384,22 +490,95 @@ export function UserPortal() {
       ),
     },
     {
-      title: 'Job ID',
-      dataIndex: 'jobSerialNumber',
-      key: 'jobSerialNumber',
-      width: 92,
+      title: 'Issue & Conversation',
+      dataIndex: 'title',
+      key: 'title',
+      render: (title: string, record: JobRecord) => {
+        const iss = record.issue;
+        const msgs = iss?.messages ?? [];
+        const lastMsg = msgs[msgs.length - 1];
+        const preview = lastMsg
+          ? `${lastMsg.sender === 'user' ? 'You' : 'Agent'}: ${lastMsg.body}`
+          : record.humanInputs || 'Open issue conversation';
+        return (
+          <div className="min-w-0 max-w-xl space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`text-[15px] leading-snug ${
+                  iss?.hasUnreadForUser ? 'font-semibold text-slate-900' : 'font-medium text-slate-900'
+                }`}
+              >
+                {title}
+              </span>
+              {iss && <IssueRaiserBadge issueType={iss.issueType} />}
+              {iss?.hasUnreadForUser && (
+                <span className="text-[11px] font-semibold text-red-600 whitespace-nowrap">
+                  New update
+                </span>
+              )}
+            </div>
+            <div className="text-xs text-slate-600 truncate">{preview}</div>
+            <div className="font-mono-num text-[11px] text-slate-400">
+              {record.company} · {msgs.length} {msgs.length === 1 ? 'msg' : 'msgs'} · Updated{' '}
+              {formatTimestamp(record.updatedAt)}
+            </div>
+          </div>
+        );
+      },
+    },
+    {
+      title: 'Status',
+      dataIndex: 'status',
+      key: 'status',
+      width: 210,
+      render: (status: JobStatus) => <JobStatusText status={status} />,
+    },
+    {
+      title: '',
+      key: 'actions',
+      width: 120,
+      align: 'right',
+      render: (_: unknown, record: JobRecord) => (
+        <Button
+          type={
+            record.status === 'ISSUE' ||
+            (record.status === 'PENDING' && record.issue?.issueType === 'user') ||
+            record.issue?.hasUnreadForUser
+              ? 'primary'
+              : 'default'
+          }
+          onClick={() => setSelectedJobId(record.id)}
+          className="h-9 px-4 whitespace-nowrap"
+        >
+          Open
+        </Button>
+      ),
+    },
+  ];
+
+  const completedColumns: TableColumnsType<JobRecord> = [
+    {
+      title: '#',
+      dataIndex: 'serialNumber',
+      key: 'serialNumber',
+      width: 68,
       render: (num: number) => (
-        <span className="font-mono-num text-sm text-slate-600">#{formatSerial(num)}</span>
+        <span className="font-mono-num text-sm text-slate-500">{formatSerial(num)}</span>
       ),
     },
     {
-      title: 'Issue',
-      dataIndex: 'jobTitle',
-      key: 'jobTitle',
-      render: (title: string, record: IssueRecord) => (
-        <div className="min-w-0 max-w-xl">
-          <div className="text-[15px] font-medium text-slate-900 leading-snug">{title}</div>
-          <div className="text-xs text-slate-500 mt-0.5 truncate">{record.message}</div>
+      title: 'Job Title',
+      dataIndex: 'title',
+      key: 'title',
+      render: (title: string, record: JobRecord) => (
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[15px] font-medium text-slate-900 leading-snug">{title}</span>
+          </div>
+          <div className="text-xs text-slate-500 truncate">
+            {record.company} · {record.location} · Completed{' '}
+            {formatTimestamp(record.completedAt || record.processedAt || record.updatedAt)}
+          </div>
         </div>
       ),
     },
@@ -407,22 +586,21 @@ export function UserPortal() {
       title: 'Status',
       dataIndex: 'status',
       key: 'status',
-      width: 120,
-      render: (status: IssueStatus) => <IssueStatusText status={status} />,
+      width: 150,
+      render: (status: JobStatus) => <JobStatusText status={status} />,
     },
     {
       title: '',
       key: 'actions',
-      width: 100,
+      width: 140,
       align: 'right',
-      render: (_: unknown, record: IssueRecord) => (
+      render: (_: unknown, record: JobRecord) => (
         <Button
-          type={record.status === 'open' ? 'primary' : 'default'}
-          danger={record.status === 'open'}
-          onClick={() => setSelectedIssueId(record.id)}
-          className="h-9 px-4 whitespace-nowrap"
+          type="text"
+          onClick={() => setSelectedJobId(record.id)}
+          className="h-9 px-3 text-slate-600 hover:!text-slate-900 whitespace-nowrap"
         >
-          View
+          View Details
         </Button>
       ),
     },
@@ -433,7 +611,7 @@ export function UserPortal() {
       key: 'filtered',
       label: (
         <span className="inline-flex items-center gap-2 whitespace-nowrap">
-          <span>Filtered Jobs</span>
+          <span>{JOB_TAB_LABELS.filtered}</span>
           <span className="font-mono-num text-xs text-slate-400">{filteredJobs.length}</span>
         </span>
       ),
@@ -444,7 +622,7 @@ export function UserPortal() {
               description={
                 jobs.length === 0
                   ? 'Your Cloud Firestore workspace is empty. Load sample jobs or add one from the Agent portal.'
-                  : 'All filtered jobs have been reviewed and approved into the queue.'
+                  : 'No jobs currently in FILTERED status.'
               }
               image={Empty.PRESENTED_IMAGE_SIMPLE}
             >
@@ -459,8 +637,8 @@ export function UserPortal() {
                     Load Sample Data
                   </Button>
                 )}
-                {jobs.length > 0 && (
-                  <Button onClick={() => setActiveTab('queue')}>Go to Queue</Button>
+                {allQueuedJobs.length > 0 && (
+                  <Button onClick={() => setActiveTab('queue')}>Go to Approved / Queue</Button>
                 )}
               </div>
             </Empty>
@@ -472,7 +650,7 @@ export function UserPortal() {
               columns={filteredColumns}
               dataSource={filteredJobs}
               pagination={false}
-              scroll={{ x: 600 }}
+              scroll={{ x: 640 }}
             />
           </div>
         ),
@@ -481,8 +659,8 @@ export function UserPortal() {
       key: 'queue',
       label: (
         <span className="inline-flex items-center gap-2 whitespace-nowrap">
-          <span>Queue</span>
-          <span className="font-mono-num text-xs text-slate-400">{allQueuedCount}</span>
+          <span>{JOB_TAB_LABELS.queue}</span>
+          <span className="font-mono-num text-xs text-slate-400">{allQueuedJobs.length}</span>
         </span>
       ),
       children: (
@@ -492,9 +670,8 @@ export function UserPortal() {
               {(
                 [
                   { value: 'all', label: 'All' },
-                  { value: 'pending', label: 'Pending' },
-                  { value: 'working', label: 'Working' },
-                  { value: 'done', label: 'Done' },
+                  { value: 'QUEUED', label: 'QUEUED' },
+                  { value: 'PROCESSING', label: 'PROCESSING' },
                 ] as const
               ).map((opt) => (
                 <button
@@ -512,17 +689,17 @@ export function UserPortal() {
               ))}
             </div>
             <span className="text-xs text-slate-500 whitespace-nowrap">
-              Live via Cloud Firestore
+              QUEUED (waiting) · PROCESSING (agent applying)
             </span>
           </div>
 
-          {queuedJobs.length === 0 ? (
+          {visibleQueuedJobs.length === 0 ? (
             <div className="bg-white border border-slate-200 rounded-xl py-16 px-6">
               <Empty
                 description={
                   queueFilter === 'all'
-                    ? 'No jobs in the queue yet. Approve a role from Filtered Jobs to start.'
-                    : `No jobs currently in "${queueFilter}" status.`
+                    ? 'No jobs in Approved / Queue yet. Approve a role from Filtered to start.'
+                    : `No jobs currently in ${queueFilter} status.`
                 }
                 image={Empty.PRESENTED_IMAGE_SIMPLE}
               >
@@ -540,138 +717,12 @@ export function UserPortal() {
               <Table<JobRecord>
                 rowKey="id"
                 columns={queueColumns}
-                dataSource={queuedJobs}
+                dataSource={visibleQueuedJobs}
                 pagination={false}
-                scroll={{ x: 600 }}
+                scroll={{ x: 640 }}
               />
             </div>
           )}
-        </div>
-      ),
-    },
-    {
-      key: 'updates',
-      label: (
-        <span className="inline-flex items-center gap-2 whitespace-nowrap">
-          <span>Updates</span>
-          {unreadUpdatesCount > 0 && (
-            <span className="font-mono-num text-xs font-semibold text-indigo-600">
-              {unreadUpdatesCount}
-            </span>
-          )}
-        </span>
-      ),
-      children: (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-sm text-slate-500 m-0">
-              Newest email updates appear at the top with date and time.
-            </p>
-            <div className="flex items-center gap-2">
-              {unreadUpdatesCount > 0 && (
-                <Button
-                  type="text"
-                  size="small"
-                  onClick={() => void markAllUpdatesRead()}
-                  className="text-slate-600 hover:!text-slate-900 whitespace-nowrap"
-                >
-                  Mark all read
-                </Button>
-              )}
-              <Button
-                type="text"
-                size="small"
-                icon={<BellRing className="h-3.5 w-3.5" aria-hidden="true" />}
-                onClick={() => void handleSimulateUpdate()}
-                className="text-slate-500 hover:!text-indigo-700 whitespace-nowrap"
-                title="Preview an incoming email status notification"
-              >
-                Simulate Update
-              </Button>
-            </div>
-          </div>
-
-          <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-200">
-            {updateRows.length === 0 ? (
-              <div className="py-16 px-6">
-                <Empty description="No tracked jobs yet." image={Empty.PRESENTED_IMAGE_SIMPLE} />
-              </div>
-            ) : (
-              updateRows.map((job) => {
-                const isExpanded = expandedUpdateId === job.id;
-                const hasUpdate = job.update.status !== 'waiting';
-                return (
-                  <div
-                    key={job.id}
-                    className={`transition-colors ${hasUpdate && !job.update.read ? 'bg-indigo-50/35' : 'bg-white'}`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setExpandedUpdateId(isExpanded ? null : job.id);
-                        if (!job.update.read) void markUpdateRead(job.id);
-                      }}
-                      className="w-full text-left px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/80 transition-colors cursor-pointer"
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex items-center gap-2.5">
-                          <span className="font-mono-num text-xs text-slate-400 shrink-0">
-                            {formatSerial(job.serialNumber)}
-                          </span>
-                          <span
-                            className={`text-[15px] leading-snug ${
-                              hasUpdate && !job.update.read
-                                ? 'font-semibold text-slate-900'
-                                : 'font-medium text-slate-900'
-                            }`}
-                          >
-                            {job.title}
-                          </span>
-                        </div>
-                        <div className="text-xs text-slate-500 pl-7 flex flex-wrap items-center gap-x-2">
-                          <span>{job.company}</span>
-                          <span aria-hidden="true">·</span>
-                          <span>{job.update.headline}</span>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-5 shrink-0 pl-7 sm:pl-0">
-                        <div className="sm:text-right">
-                          <UpdateStatusText status={job.update.status} />
-                          <div className="font-mono-num text-xs text-slate-500 mt-0.5 whitespace-nowrap">
-                            {job.update.updatedAt
-                              ? formatTimestamp(job.update.updatedAt)
-                              : 'Waiting'}
-                          </div>
-                        </div>
-                        <ChevronRight
-                          className={`h-4 w-4 text-slate-400 transition-transform duration-150 shrink-0 ${
-                            isExpanded ? 'rotate-90' : ''
-                          }`}
-                          aria-hidden="true"
-                        />
-                      </div>
-                    </button>
-
-                    {isExpanded && (
-                      <div className="px-4 sm:px-6 pb-5 pt-1 pl-11 sm:pl-13 border-t border-slate-100 bg-slate-50/50 space-y-3">
-                        <p className="text-sm text-slate-700 m-0 leading-relaxed">
-                          {job.update.summary}
-                        </p>
-                        <Button
-                          size="small"
-                          onClick={() => setSelectedJobId(job.id)}
-                          className="h-8 px-3"
-                        >
-                          Open Job Details
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </div>
         </div>
       ),
     },
@@ -679,43 +730,86 @@ export function UserPortal() {
       key: 'issues',
       label: (
         <span className="inline-flex items-center gap-2 whitespace-nowrap">
-          <span>Issues</span>
+          <span>{JOB_TAB_LABELS.issues}</span>
           <span
             className={`font-mono-num text-xs ${
-              openIssuesCount > 0 ? 'font-semibold text-red-600' : 'text-slate-400'
+              actionNeededIssuesCount > 0 ? 'font-semibold text-orange-700' : 'text-slate-400'
             }`}
           >
-            {openIssuesCount}
+            {issueJobs.length}
           </span>
         </span>
       ),
       children: (
         <div className="space-y-4">
-          <p className="text-sm text-slate-500 m-0">
-            Problems reported by the agent while applying appear here. Open an issue to send your
-            reply back to the agent.
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-slate-500 m-0">
+              <span className="font-semibold text-emerald-700">Green = Raised by User</span> (only
+              User resolves in PENDING) ·{' '}
+              <span className="font-semibold text-orange-700">Orange = Raised by Agent</span> (only
+              Agent resolves in WORKING).
+            </p>
+          </div>
 
-          {sortedIssues.length === 0 ? (
+          {issueJobs.length === 0 ? (
             <div className="bg-white border border-slate-200 rounded-xl py-16 px-6">
               <Empty
-                description="No issues reported by the agent."
+                description="No open issue conversations. Give feedback on a Filtered job or wait for Agent blockers."
                 image={Empty.PRESENTED_IMAGE_SIMPLE}
               />
             </div>
           ) : (
             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden job-table">
-              <Table<IssueRecord>
+              <Table<JobRecord>
                 rowKey="id"
                 columns={issueColumns}
-                dataSource={sortedIssues}
+                dataSource={issueJobs}
                 pagination={false}
-                scroll={{ x: 600 }}
+                scroll={{ x: 700 }}
+                rowClassName={(record) =>
+                  record.issue?.issueType === 'user'
+                    ? 'bg-emerald-50/35'
+                    : 'bg-orange-50/35'
+                }
               />
             </div>
           )}
         </div>
       ),
+    },
+    {
+      key: 'completed',
+      label: (
+        <span className="inline-flex items-center gap-2 whitespace-nowrap">
+          <span>{JOB_TAB_LABELS.completed}</span>
+          <span
+            className={`font-mono-num text-xs ${
+              completedJobs.length > 0 ? 'font-semibold text-emerald-700' : 'text-slate-400'
+            }`}
+          >
+            {completedJobs.length}
+          </span>
+        </span>
+      ),
+      children:
+        completedJobs.length === 0 ? (
+          <div className="bg-white border border-slate-200 rounded-xl py-16 px-6">
+            <Empty
+              description="No completed applications yet."
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+            />
+          </div>
+        ) : (
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden job-table">
+            <Table<JobRecord>
+              rowKey="id"
+              columns={completedColumns}
+              dataSource={completedJobs}
+              pagination={false}
+              scroll={{ x: 640 }}
+            />
+          </div>
+        ),
     },
   ];
 
@@ -763,7 +857,6 @@ export function UserPortal() {
             onClick={() => {
               setActivePage('jobs');
               setSelectedJobId(null);
-              setSelectedIssueId(null);
               setDrawerOpen(false);
             }}
             className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
@@ -779,9 +872,32 @@ export function UserPortal() {
           <button
             type="button"
             onClick={() => {
+              setActivePage('updates');
+              setSelectedJobId(null);
+              setDrawerOpen(false);
+            }}
+            className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+              activePage === 'updates'
+                ? 'bg-indigo-50 text-indigo-700'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <span className="inline-flex items-center gap-3">
+              <Bell className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Employer Updates</span>
+            </span>
+            {unreadUpdatesCount > 0 && (
+              <span className="font-mono-num text-xs font-semibold text-indigo-600">
+                {unreadUpdatesCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
               setActivePage('documents');
               setSelectedJobId(null);
-              setSelectedIssueId(null);
               setDrawerOpen(false);
             }}
             className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
@@ -792,6 +908,23 @@ export function UserPortal() {
           >
             <FileText className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>My Documents</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActivePage('preferences');
+              setSelectedJobId(null);
+              setDrawerOpen(false);
+            }}
+            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+              activePage === 'preferences'
+                ? 'bg-indigo-50 text-indigo-700'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <UserCog className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>Preferences</span>
           </button>
         </nav>
 
@@ -863,27 +996,157 @@ export function UserPortal() {
           </div>
         ) : activePage === 'documents' ? (
           <MyDocumentsView />
-        ) : selectedIssue ? (
-          <IssueDetailView
-            issue={selectedIssue}
-            mode="user"
-            hasRelatedJob={jobs.some((j) => j.id === selectedIssue.jobId)}
-            onBack={() => setSelectedIssueId(null)}
-            onOpenRelatedJob={() => {
-              const targetId = selectedIssue.jobId;
-              setSelectedIssueId(null);
-              setSelectedJobId(targetId);
-            }}
-            onReply={replyToIssue}
-          />
+        ) : activePage === 'preferences' ? (
+          <PreferencesView />
         ) : selectedJob ? (
           <JobDetailView
             job={selectedJob}
+            actor="user"
             onBack={() => setSelectedJobId(null)}
-            onSaveHumanInputs={updateHumanInputs}
             onApprove={handleApprove}
             onReject={handleReject}
+            onGiveFeedback={async (id, comment) => {
+              const ok = await giveJobFeedback(id, comment);
+              if (ok) {
+                setSelectedJobId(id);
+                setActiveTab('issues');
+              }
+              return ok;
+            }}
+            onReplyUserIssue={replyUserIssue}
+            onResolveIssue={async (id, actor) => {
+              const ok = await resolveJobIssue(id, actor);
+              if (ok) {
+                setActiveTab('queue');
+              }
+              return ok;
+            }}
+            onAbortIssue={async (id) => {
+              const ok = await abortJobIssue(id);
+              if (ok) {
+                setSelectedJobId(null);
+              }
+              return ok;
+            }}
+            onMarkIssueSeen={markJobIssueSeen}
           />
+        ) : activePage === 'updates' ? (
+          <div className="max-w-[1040px] mx-auto px-4 sm:px-6 py-7 sm:py-8 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h1 className="font-display text-2xl font-semibold tracking-tight text-slate-900 m-0">
+                  Employer Updates
+                </h1>
+                <p className="text-sm text-slate-500 mt-1 mb-0">
+                  Newest email updates appear at the top with date and time.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {unreadUpdatesCount > 0 && (
+                  <Button
+                    type="text"
+                    size="small"
+                    onClick={() => void markAllUpdatesRead()}
+                    className="text-slate-600 hover:!text-slate-900 whitespace-nowrap"
+                  >
+                    Mark all read
+                  </Button>
+                )}
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<BellRing className="h-3.5 w-3.5" aria-hidden="true" />}
+                  onClick={() => void handleSimulateUpdate()}
+                  className="text-slate-500 hover:!text-indigo-700 whitespace-nowrap"
+                  title="Preview an incoming email status notification"
+                >
+                  Simulate Update
+                </Button>
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-200">
+              {updateRows.length === 0 ? (
+                <div className="py-16 px-6">
+                  <Empty description="No tracked jobs yet." image={Empty.PRESENTED_IMAGE_SIMPLE} />
+                </div>
+              ) : (
+                updateRows.map((job) => {
+                  const isExpanded = expandedUpdateId === job.id;
+                  const hasUpdate = job.update.status !== 'waiting';
+                  return (
+                    <div
+                      key={job.id}
+                      className={`transition-colors ${hasUpdate && !job.update.read ? 'bg-indigo-50/35' : 'bg-white'}`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExpandedUpdateId(isExpanded ? null : job.id);
+                          if (!job.update.read) void markUpdateRead(job.id);
+                        }}
+                        className="w-full text-left px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/80 transition-colors cursor-pointer"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-2.5">
+                            <span className="font-mono-num text-xs text-slate-400 shrink-0">
+                              {formatSerial(job.serialNumber)}
+                            </span>
+                            <span
+                              className={`text-[15px] leading-snug ${
+                                hasUpdate && !job.update.read
+                                  ? 'font-semibold text-slate-900'
+                                  : 'font-medium text-slate-900'
+                              }`}
+                            >
+                              {job.title}
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-500 pl-7 flex flex-wrap items-center gap-x-2">
+                            <span>{job.company}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{job.update.headline}</span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-5 shrink-0 pl-7 sm:pl-0">
+                          <div className="sm:text-right">
+                            <UpdateStatusText status={job.update.status} />
+                            <div className="font-mono-num text-xs text-slate-500 mt-0.5 whitespace-nowrap">
+                              {job.update.updatedAt
+                                ? formatTimestamp(job.update.updatedAt)
+                                : 'Waiting'}
+                            </div>
+                          </div>
+                          <ChevronRight
+                            className={`h-4 w-4 text-slate-400 transition-transform duration-150 shrink-0 ${
+                              isExpanded ? 'rotate-90' : ''
+                            }`}
+                            aria-hidden="true"
+                          />
+                        </div>
+                      </button>
+
+                      {isExpanded && (
+                        <div className="px-4 sm:px-6 pb-5 pt-1 pl-11 sm:pl-13 border-t border-slate-100 bg-slate-50/50 space-y-3">
+                          <p className="text-sm text-slate-700 m-0 leading-relaxed">
+                            {job.update.summary}
+                          </p>
+                          <Button
+                            size="small"
+                            onClick={() => setSelectedJobId(job.id)}
+                            className="h-8 px-3"
+                          >
+                            Open Job Details
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
         ) : (
           <div
             className="max-w-[1040px] mx-auto px-4 sm:px-6 py-7 sm:py-8"

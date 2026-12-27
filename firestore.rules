@@ -72,30 +72,175 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidOptionalTimestamp(val) {
+      return val == null || val is timestamp || (val is string && val.size() <= 64);
+    }
+
+    function isValidJobDocumentStrict(doc) {
+      return doc is map &&
+        doc.keys().hasAll(['category', 'title']) &&
+        doc.keys().hasOnly(['id', 'category', 'title', 'overleafUrl', 'description']) &&
+        (!('id' in doc) || doc.id == null || (doc.id is string && doc.id.size() <= 128)) &&
+        doc.category in ['cv', 'motivation_letter', 'others'] &&
+        doc.title is string && doc.title.size() <= 200 &&
+        (!('overleafUrl' in doc) || doc.overleafUrl == null || (doc.overleafUrl is string && doc.overleafUrl.size() <= 2048)) &&
+        (!('description' in doc) || doc.description == null || (doc.description is string && doc.description.size() <= 4000));
+    }
+
     function isValidJobDocument(doc) {
       return doc is map &&
-        doc.keys().hasAll(['id', 'category', 'title', 'overleafUrl', 'description']) &&
-        doc.keys().hasOnly(['id', 'category', 'title', 'overleafUrl', 'description']) &&
-        doc.id is string && doc.id.size() >= 1 && doc.id.size() <= 128 &&
-        doc.category in ['cv', 'motivation_letter', 'others'] &&
-        doc.title is string && doc.title.size() >= 1 && doc.title.size() <= 200 &&
-        (doc.overleafUrl == '' || isValidUrl(doc.overleafUrl)) &&
-        doc.description is string && doc.description.size() <= 4000;
+        (!('id' in doc) || doc.id == null || (doc.id is string && doc.id.size() <= 128)) &&
+        (!('category' in doc) || doc.category == null || (doc.category is string && doc.category.size() <= 64)) &&
+        (!('title' in doc) || doc.title == null || (doc.title is string && doc.title.size() <= 500)) &&
+        (!('overleafUrl' in doc) || doc.overleafUrl == null || (doc.overleafUrl is string && doc.overleafUrl.size() <= 2048)) &&
+        (!('description' in doc) || doc.description == null || (doc.description is string && doc.description.size() <= 20000));
+    }
+
+    function isValidJobUpdateStrict(upd) {
+      return upd is map &&
+        upd.keys().hasOnly(['status', 'headline', 'summary', 'updatedAt', 'read']) &&
+        (!('status' in upd) || upd.status == null || upd.status in ['waiting', 'update', 'interview', 'rejected']) &&
+        (!('headline' in upd) || upd.headline == null || (upd.headline is string && upd.headline.size() <= 240)) &&
+        (!('summary' in upd) || upd.summary == null || (upd.summary is string && upd.summary.size() <= 2000)) &&
+        (!('updatedAt' in upd) || upd.updatedAt == null || upd.updatedAt is timestamp) &&
+        (!('read' in upd) || upd.read is bool);
     }
 
     function isValidJobUpdate(upd) {
       return upd is map &&
-        upd.keys().hasAll(['status', 'headline', 'summary', 'updatedAt', 'read']) &&
-        upd.keys().hasOnly(['status', 'headline', 'summary', 'updatedAt', 'read']) &&
-        upd.status in ['waiting', 'update', 'interview', 'rejected'] &&
-        upd.headline is string && upd.headline.size() <= 240 &&
-        upd.summary is string && upd.summary.size() <= 2000 &&
-        (upd.updatedAt == null || upd.updatedAt is timestamp) &&
-        upd.read is bool;
+        (!('status' in upd) || upd.status == null || (upd.status is string && upd.status.size() <= 64)) &&
+        (!('headline' in upd) || upd.headline == null || (upd.headline is string && upd.headline.size() <= 500)) &&
+        (!('summary' in upd) || upd.summary == null || (upd.summary is string && upd.summary.size() <= 5000)) &&
+        (!('updatedAt' in upd) || isValidOptionalTimestamp(upd.updatedAt)) &&
+        (!('read' in upd) || upd.read is bool);
+    }
+
+    function jobStatus(data) {
+      return ('status' in data && data.status is string && data.status in [
+        'FILTERED',
+        'QUEUED',
+        'PROCESSING',
+        'CHANGES_REQUESTED',
+        'ISSUE',
+        'PENDING',
+        'WORKING',
+        'RESOLVED',
+        'COMPLETED',
+        'REJECTED',
+        'ABORTED'
+      ])
+        ? (data.status == 'RESOLVED' ? 'QUEUED' : data.status)
+        : (('stage' in data && data.stage == 'queued')
+            ? (('queueStatus' in data && data.queueStatus == 'done')
+                ? 'COMPLETED'
+                : (('queueStatus' in data && data.queueStatus == 'working') ? 'PROCESSING' : 'QUEUED'))
+            : 'FILTERED');
+    }
+
+    function hasExistingIssue() {
+      return 'issue' in existing() && existing().issue is map;
+    }
+
+    function isValidJobIssueMessageEntry(entry) {
+      return entry is map &&
+        entry.keys().hasAll(['id', 'sender', 'kind', 'body', 'createdAt']) &&
+        entry.keys().hasOnly(['id', 'sender', 'kind', 'body', 'createdAt']) &&
+        entry.id is string && isValidId(entry.id) &&
+        entry.sender in ['agent', 'user'] &&
+        entry.kind in ['feedback', 'issue_report', 'changes_reply', 'question', 'reply', 'resolution'] &&
+        entry.body is string && entry.body.size() >= 1 && entry.body.size() <= 5000 &&
+        entry.createdAt is string && entry.createdAt.size() >= 1 && entry.createdAt.size() <= 64;
+    }
+
+    function isValidJobIssue(issue) {
+      return issue is map &&
+        issue.keys().hasAll([
+          'issueType',
+          'raisedBy',
+          'state',
+          'messages',
+          'userRepliedToCurrentIssue',
+          'lastUserReplyAt',
+          'lastAgentMessageAt',
+          'hasUnreadForUser',
+          'hasUnreadForAgent',
+          'workingAt',
+          'resolvedAt',
+          'abortedAt'
+        ]) &&
+        issue.keys().hasOnly([
+          'issueType',
+          'raisedBy',
+          'state',
+          'messages',
+          'userRepliedToCurrentIssue',
+          'lastUserReplyAt',
+          'lastAgentMessageAt',
+          'hasUnreadForUser',
+          'hasUnreadForAgent',
+          'workingAt',
+          'resolvedAt',
+          'abortedAt'
+        ]) &&
+        issue.issueType in ['user', 'agent'] &&
+        issue.raisedBy in ['user', 'agent'] &&
+        issue.issueType == issue.raisedBy &&
+        issue.state in ['CHANGES_REQUESTED', 'ISSUE', 'PENDING', 'WORKING', 'RESOLVED', 'ABORTED'] &&
+        issue.messages is list &&
+        issue.messages.size() <= 100 &&
+        (issue.messages.size() == 0 || isValidJobIssueMessageEntry(issue.messages[issue.messages.size() - 1])) &&
+        issue.userRepliedToCurrentIssue is bool &&
+        (issue.lastUserReplyAt == null || issue.lastUserReplyAt is timestamp) &&
+        (issue.lastAgentMessageAt == null || issue.lastAgentMessageAt is timestamp) &&
+        issue.hasUnreadForUser is bool &&
+        issue.hasUnreadForAgent is bool &&
+        (issue.workingAt == null || issue.workingAt is timestamp) &&
+        (issue.resolvedAt == null || issue.resolvedAt is timestamp) &&
+        (issue.abortedAt == null || issue.abortedAt is timestamp);
     }
 
     function isValidJob(data, userId) {
       return data.keys().hasAll([
+          'ownerId',
+          'title',
+          'updatedAt'
+        ]) &&
+        data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId) &&
+        (!('serialNumber' in data) || data.serialNumber == null || (data.serialNumber is number && data.serialNumber >= 0 && data.serialNumber <= 1000000)) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 500 &&
+        (!('company' in data) || data.company == null || (data.company is string && data.company.size() <= 300)) &&
+        (!('location' in data) || data.location == null || (data.location is string && data.location.size() <= 300)) &&
+        (!('workMode' in data) || data.workMode == null || (data.workMode is string && data.workMode.size() <= 120)) &&
+        (!('postedDate' in data) || data.postedDate == null || data.postedDate is timestamp || (data.postedDate is string && data.postedDate.size() <= 80)) &&
+        (!('applicationUrl' in data) || data.applicationUrl == null || (data.applicationUrl is string && data.applicationUrl.size() <= 2048)) &&
+        (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 100000)) &&
+        (!('aiModifications' in data) || data.aiModifications == null || (data.aiModifications is string && data.aiModifications.size() <= 20000)) &&
+        (!('humanInputs' in data) || data.humanInputs == null || (data.humanInputs is string && data.humanInputs.size() <= 10000)) &&
+        (!('documents' in data) || data.documents == null || (data.documents is list && data.documents.size() <= 50 && (data.documents.size() == 0 || isValidJobDocument(data.documents[0])))) &&
+        (!('status' in data) || data.status == null || (data.status is string && data.status.size() <= 64)) &&
+        (!('stage' in data) || data.stage == null || data.stage in ['filtered', 'queued']) &&
+        (!('queueStatus' in data) || data.queueStatus == null || data.queueStatus in ['pending', 'working', 'done']) &&
+        (!('issue' in data) || data.issue == null || isValidJobIssue(data.issue)) &&
+        (!('createdByAgent' in data) || data.createdByAgent == null || data.createdByAgent is bool) &&
+        (!('approvedAt' in data) || isValidOptionalTimestamp(data.approvedAt)) &&
+        (!('processedAt' in data) || isValidOptionalTimestamp(data.processedAt)) &&
+        (!('completedAt' in data) || isValidOptionalTimestamp(data.completedAt)) &&
+        (!('rejectedAt' in data) || isValidOptionalTimestamp(data.rejectedAt)) &&
+        (!('abortedAt' in data) || isValidOptionalTimestamp(data.abortedAt)) &&
+        (!('update' in data) || data.update == null || isValidJobUpdate(data.update)) &&
+        (!('createdAt' in data) || isValidOptionalTimestamp(data.createdAt)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidJobCreate(data, userId) {
+      return isValidJob(data, userId) &&
+        data.title.size() <= 200 &&
+        data.serialNumber is int && data.serialNumber >= 1 &&
+        data.documents is list && data.documents.size() <= 10 &&
+        (data.documents.size() == 0 || isValidJobDocumentStrict(data.documents[0])) &&
+        isValidJobUpdateStrict(data.update) &&
+        data.createdAt is timestamp &&
+        data.keys().hasAll([
           'ownerId',
           'serialNumber',
           'title',
@@ -129,36 +274,20 @@ service cloud.firestore {
           'aiModifications',
           'humanInputs',
           'documents',
+          'status',
           'stage',
           'queueStatus',
+          'issue',
           'createdByAgent',
           'approvedAt',
           'processedAt',
+          'completedAt',
+          'rejectedAt',
+          'abortedAt',
           'update',
           'createdAt',
           'updatedAt'
-        ]) &&
-        data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId) &&
-        data.serialNumber is int && data.serialNumber >= 1 && data.serialNumber <= 1000000 &&
-        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
-        data.company is string && data.company.size() <= 160 &&
-        data.location is string && data.location.size() <= 160 &&
-        data.workMode is string && data.workMode.size() <= 80 &&
-        data.postedDate is string && data.postedDate.size() <= 80 &&
-        (!('applicationUrl' in data) || data.applicationUrl == '' || isValidUrl(data.applicationUrl)) &&
-        data.description is string && data.description.size() <= 20000 &&
-        data.aiModifications is string && data.aiModifications.size() <= 10000 &&
-        data.humanInputs is string && data.humanInputs.size() <= 10000 &&
-        data.documents is list && data.documents.size() <= 10 &&
-        (data.documents.size() == 0 || isValidJobDocument(data.documents[0])) &&
-        data.stage in ['filtered', 'queued'] &&
-        data.queueStatus in ['pending', 'working', 'done'] &&
-        data.createdByAgent is bool &&
-        (data.approvedAt == null || data.approvedAt is timestamp) &&
-        (data.processedAt == null || data.processedAt is timestamp) &&
-        isValidJobUpdate(data.update) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
+        ]);
     }
 
     function isValidMasterDocument(data, userId) {
@@ -189,6 +318,22 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidIssueMessageEntry(entry) {
+      return entry is map &&
+        entry.keys().hasAll(['id', 'sender', 'body', 'createdAt']) &&
+        entry.keys().hasOnly(['id', 'sender', 'body', 'createdAt']) &&
+        entry.id is string && isValidId(entry.id) &&
+        entry.sender in ['agent', 'user'] &&
+        entry.body is string && entry.body.size() >= 1 && entry.body.size() <= 5000 &&
+        entry.createdAt is string && entry.createdAt.size() >= 1 && entry.createdAt.size() <= 64;
+    }
+
+    function isValidIssueMessages(msgs) {
+      return msgs is list &&
+        msgs.size() <= 100 &&
+        (msgs.size() == 0 || isValidIssueMessageEntry(msgs[msgs.size() - 1]));
+    }
+
     function isValidIssue(data, userId) {
       return data.keys().hasAll([
           'ownerId',
@@ -214,8 +359,17 @@ service cloud.firestore {
           'company',
           'message',
           'userReply',
+          'messages',
           'status',
+          'createdBy',
+          'source',
           'repliedAt',
+          'lastUserReplyAt',
+          'lastAgentMessageAt',
+          'hasUnreadForAgent',
+          'hasUnreadForUser',
+          'workingAt',
+          'reviewedAt',
           'resolvedAt',
           'createdAt',
           'updatedAt'
@@ -228,11 +382,89 @@ service cloud.firestore {
         data.company is string && data.company.size() <= 160 &&
         data.message is string && data.message.size() >= 1 && data.message.size() <= 5000 &&
         data.userReply is string && data.userReply.size() <= 5000 &&
-        data.status in ['open', 'replied', 'resolved'] &&
+        (!('messages' in data) || isValidIssueMessages(data.messages)) &&
+        data.status in ['waiting_for_user', 'working', 'marked_for_review', 'resolved', 'open', 'replied'] &&
+        (!('createdBy' in data) || data.createdBy in ['agent', 'user']) &&
+        (!('source' in data) || data.source in ['manual', 'job_feedback']) &&
         (data.repliedAt == null || data.repliedAt is timestamp) &&
+        (!('lastUserReplyAt' in data) || data.lastUserReplyAt == null || data.lastUserReplyAt is timestamp) &&
+        (!('lastAgentMessageAt' in data) || data.lastAgentMessageAt == null || data.lastAgentMessageAt is timestamp) &&
+        (!('hasUnreadForAgent' in data) || data.hasUnreadForAgent is bool) &&
+        (!('hasUnreadForUser' in data) || data.hasUnreadForUser is bool) &&
+        (!('workingAt' in data) || data.workingAt == null || data.workingAt is timestamp) &&
+        (!('reviewedAt' in data) || data.reviewedAt == null || data.reviewedAt is timestamp) &&
         (data.resolvedAt == null || data.resolvedAt is timestamp) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidUserPreferences(data, userId) {
+      return data.keys().hasAll(['ownerId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'firstName', 'middleName', 'lastName', 'preferredName', 'pronouns',
+          'email', 'phone', 'secondaryPhone', 'dateOfBirth', 'nationality',
+          'streetAddress', 'addressLine2', 'city', 'stateProvince', 'postalCode',
+          'country', 'currentLocation', 'willingToRelocate', 'relocationLocations',
+          'workAuthorized', 'requiresSponsorship', 'visaStatus', 'workPermitCountries',
+          'driversLicense', 'driversLicenseDetails',
+          'preferredWorkMode', 'employmentType', 'hoursPerWeek', 'earliestStartDate',
+          'noticePeriod', 'willingToTravel',
+          'salaryCurrency', 'expectedHourlyRate',
+          'linkedinUrl', 'githubUrl', 'portfolioUrl', 'resumeHeadline', 'otherLinks',
+          'additionalNotes',
+          // Legacy optional keys retained so older saved docs can update cleanly
+          'shiftFlexibility', 'desiredRoles', 'preferredIndustries',
+          'expectedAnnualSalary', 'minimumAnnualSalary', 'compensationNotes',
+          'highestEducation', 'degreeField', 'university', 'graduationYear',
+          'gpaGrade', 'certifications',
+          'yearsOfExperience', 'currentTitle', 'currentEmployer', 'languages', 'coreSkills',
+          'gender', 'ethnicity', 'veteranStatus', 'disabilityStatus',
+          'referralSource', 'accommodationsNeeded', 'references',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.get('firstName', '') is string && data.get('firstName', '').size() <= 100 &&
+        data.get('middleName', '') is string && data.get('middleName', '').size() <= 100 &&
+        data.get('lastName', '') is string && data.get('lastName', '').size() <= 100 &&
+        data.get('preferredName', '') is string && data.get('preferredName', '').size() <= 100 &&
+        data.get('pronouns', '') is string && data.get('pronouns', '').size() <= 60 &&
+        data.get('email', '') is string && data.get('email', '').size() <= 200 &&
+        data.get('phone', '') is string && data.get('phone', '').size() <= 60 &&
+        data.get('secondaryPhone', '') is string && data.get('secondaryPhone', '').size() <= 60 &&
+        data.get('dateOfBirth', '') is string && data.get('dateOfBirth', '').size() <= 20 &&
+        data.get('nationality', '') is string && data.get('nationality', '').size() <= 120 &&
+        data.get('streetAddress', '') is string && data.get('streetAddress', '').size() <= 240 &&
+        data.get('addressLine2', '') is string && data.get('addressLine2', '').size() <= 240 &&
+        data.get('city', '') is string && data.get('city', '').size() <= 120 &&
+        data.get('stateProvince', '') is string && data.get('stateProvince', '').size() <= 120 &&
+        data.get('postalCode', '') is string && data.get('postalCode', '').size() <= 40 &&
+        data.get('country', '') is string && data.get('country', '').size() <= 120 &&
+        data.get('currentLocation', '') is string && data.get('currentLocation', '').size() <= 200 &&
+        data.get('willingToRelocate', '') is string && data.get('willingToRelocate', '').size() <= 20 &&
+        data.get('relocationLocations', '') is string && data.get('relocationLocations', '').size() <= 400 &&
+        data.get('workAuthorized', '') is string && data.get('workAuthorized', '').size() <= 20 &&
+        data.get('requiresSponsorship', '') is string && data.get('requiresSponsorship', '').size() <= 20 &&
+        data.get('visaStatus', '') is string && data.get('visaStatus', '').size() <= 200 &&
+        data.get('workPermitCountries', '') is string && data.get('workPermitCountries', '').size() <= 300 &&
+        data.get('driversLicense', '') is string && data.get('driversLicense', '').size() <= 20 &&
+        data.get('driversLicenseDetails', '') is string && data.get('driversLicenseDetails', '').size() <= 160 &&
+        data.get('preferredWorkMode', '') is string && data.get('preferredWorkMode', '').size() <= 20 &&
+        data.get('employmentType', '') is string && data.get('employmentType', '').size() <= 160 &&
+        data.get('hoursPerWeek', '') is string && data.get('hoursPerWeek', '').size() <= 40 &&
+        data.get('earliestStartDate', '') is string && data.get('earliestStartDate', '').size() <= 40 &&
+        data.get('noticePeriod', '') is string && data.get('noticePeriod', '').size() <= 120 &&
+        data.get('willingToTravel', '') is string && data.get('willingToTravel', '').size() <= 20 &&
+        data.get('salaryCurrency', '') is string && data.get('salaryCurrency', '').size() <= 16 &&
+        data.get('expectedHourlyRate', '') is string && data.get('expectedHourlyRate', '').size() <= 80 &&
+        (data.get('linkedinUrl', '') == '' || isValidUrl(data.get('linkedinUrl', ''))) &&
+        (data.get('githubUrl', '') == '' || isValidUrl(data.get('githubUrl', ''))) &&
+        (data.get('portfolioUrl', '') == '' || isValidUrl(data.get('portfolioUrl', ''))) &&
+        data.get('resumeHeadline', '') is string && data.get('resumeHeadline', '').size() <= 300 &&
+        data.get('otherLinks', '') is string && data.get('otherLinks', '').size() <= 2000 &&
+        data.get('additionalNotes', '') is string && data.get('additionalNotes', '').size() <= 5000;
     }
 
     // ===== /users/{userId} Workspace Profile =====
@@ -273,8 +505,10 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
           isValidId(userId) &&
           isValidId(jobId) &&
-          isValidJob(incoming(), userId) &&
+          isValidJobCreate(incoming(), userId) &&
           isValidPostedDate(incoming().postedDate) &&
+          (!('applicationUrl' in incoming()) || incoming().applicationUrl == null || incoming().applicationUrl == '' || isValidUrl(incoming().applicationUrl)) &&
+          jobStatus(incoming()) in ['FILTERED', 'QUEUED', 'PROCESSING', 'REJECTED'] &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
           exists(/databases/$(database)/documents/users/$(userId));
@@ -285,46 +519,305 @@ service cloud.firestore {
           isValidJob(incoming(), userId) &&
           existing().ownerId == request.auth.uid &&
           incoming().ownerId == existing().ownerId &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().createdByAgent == existing().createdByAgent &&
+          (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+          (!('createdByAgent' in existing()) || incoming().createdByAgent == existing().createdByAgent) &&
           incoming().updatedAt == request.time &&
-          (incoming().postedDate == existing().postedDate || isValidPostedDate(incoming().postedDate)) &&
           (
-            // Action: Edit full job details & documents (Agent)
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'title', 'company', 'location', 'workMode', 'postedDate', 'applicationUrl', 'description', 'aiModifications', 'documents', 'updatedAt'
-            ]) ||
-            // Action: Edit human inputs (User)
-            incoming().diff(existing()).affectedKeys().hasOnly(['humanInputs', 'updatedAt']) ||
-            // Action: Approve job from filtered -> queued (User)
-            (
-              existing().stage == 'filtered' &&
-              incoming().stage == 'queued' &&
-              incoming().queueStatus == 'pending' &&
-              incoming().approvedAt == request.time &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'humanInputs', 'stage', 'queueStatus', 'approvedAt', 'updatedAt'
-              ])
-            ) ||
-            // Action: Update queue status (Agent)
-            (
-              existing().stage == 'queued' &&
-              incoming().stage == 'queued' &&
-              (incoming().queueStatus != 'done' || incoming().processedAt == request.time) &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['queueStatus', 'processedAt', 'updatedAt'])
-            ) ||
-            // Action: Update job documents during processing (Agent)
-            incoming().diff(existing()).affectedKeys().hasOnly(['documents', 'updatedAt']) ||
-            // Action: Renumber job serialNumber (Agent)
+            !incoming().diff(existing()).affectedKeys().hasAny(['documents']) ||
+            (incoming().documents is list && incoming().documents.size() <= 10 && (incoming().documents.size() == 0 || isValidJobDocumentStrict(incoming().documents[0])))
+          ) &&
+          (
+            !incoming().diff(existing()).affectedKeys().hasAny(['update']) ||
+            isValidJobUpdateStrict(incoming().update)
+          ) &&
+          (
+            !('postedDate' in existing())
+              ? (!('postedDate' in incoming()) || incoming().postedDate == null || isValidPostedDate(incoming().postedDate))
+              : (incoming().postedDate == existing().postedDate || incoming().postedDate == null || isValidPostedDate(incoming().postedDate))
+          ) &&
+          (
+            !('applicationUrl' in existing())
+              ? (!('applicationUrl' in incoming()) || incoming().applicationUrl == null || incoming().applicationUrl == '' || isValidUrl(incoming().applicationUrl))
+              : (incoming().applicationUrl == existing().applicationUrl || incoming().applicationUrl == null || incoming().applicationUrl == '' || isValidUrl(incoming().applicationUrl))
+          ) &&
+          (
+            // Renumber job serialNumber when another job is deleted
             incoming().diff(existing()).affectedKeys().hasOnly(['serialNumber', 'updatedAt']) ||
-            // Action: Push email/status update or mark update read (Agent / User)
+            // Allow employer application updates (or marking updates read) on COMPLETED jobs
             (
+              jobStatus(existing()) == 'COMPLETED' &&
+              jobStatus(incoming()) == 'COMPLETED' &&
               (
+                !('updatedAt' in incoming().update) ||
                 incoming().update.updatedAt == null ||
-                incoming().update.updatedAt == existing().update.updatedAt ||
-                incoming().update.updatedAt == request.time
+                incoming().update.updatedAt is timestamp
               ) &&
               incoming().diff(existing()).affectedKeys().hasOnly(['update', 'updatedAt'])
+            ) ||
+            (
+              !(jobStatus(existing()) in ['REJECTED', 'ABORTED', 'COMPLETED']) &&
+              (
+                // 1. FILTERED -> QUEUED (User Approve)
+                (
+                  jobStatus(existing()) == 'FILTERED' &&
+                  jobStatus(incoming()) == 'QUEUED' &&
+                  incoming().stage == 'queued' &&
+                  incoming().queueStatus == 'pending' &&
+                  incoming().approvedAt == request.time &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'stage', 'queueStatus', 'humanInputs', 'approvedAt', 'updatedAt'
+                  ])
+                ) ||
+                // 2. FILTERED -> REJECTED (User Reject — terminal end state)
+                (
+                  jobStatus(existing()) == 'FILTERED' &&
+                  jobStatus(incoming()) == 'REJECTED' &&
+                  incoming().rejectedAt == request.time &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'stage', 'queueStatus', 'rejectedAt', 'updatedAt'
+                  ])
+                ) ||
+                // 3. FILTERED -> CHANGES_REQUESTED (User Give feedback — User issue, green)
+                (
+                  jobStatus(existing()) == 'FILTERED' &&
+                  jobStatus(incoming()) == 'CHANGES_REQUESTED' &&
+                  incoming().stage == 'queued' &&
+                  incoming().queueStatus == 'pending' &&
+                  incoming().issue != null &&
+                  incoming().issue.issueType == 'user' &&
+                  incoming().issue.raisedBy == 'user' &&
+                  incoming().issue.state == 'CHANGES_REQUESTED' &&
+                  incoming().issue.userRepliedToCurrentIssue == true &&
+                  incoming().issue.lastUserReplyAt is timestamp &&
+                  incoming().issue.hasUnreadForAgent == true &&
+                  incoming().issue.hasUnreadForUser == false &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'stage', 'queueStatus', 'humanInputs', 'issue', 'updatedAt'
+                  ])
+                ) ||
+                // 4. QUEUED -> PROCESSING (Agent Pick up job from queue)
+                (
+                  jobStatus(existing()) == 'QUEUED' &&
+                  jobStatus(incoming()) == 'PROCESSING' &&
+                  incoming().stage == 'queued' &&
+                  incoming().queueStatus == 'working' &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'stage', 'queueStatus', 'updatedAt'
+                  ])
+                ) ||
+                // 5. PROCESSING -> ISSUE (Agent Raise issue — Agent issue, orange)
+                (
+                  jobStatus(existing()) == 'PROCESSING' &&
+                  jobStatus(incoming()) == 'ISSUE' &&
+                  incoming().stage == 'queued' &&
+                  incoming().queueStatus == 'pending' &&
+                  incoming().issue != null &&
+                  incoming().issue.issueType == 'agent' &&
+                  incoming().issue.raisedBy == 'agent' &&
+                  incoming().issue.state == 'ISSUE' &&
+                  incoming().issue.userRepliedToCurrentIssue == false &&
+                  incoming().issue.lastAgentMessageAt is timestamp &&
+                  incoming().issue.hasUnreadForUser == true &&
+                  incoming().issue.hasUnreadForAgent == false &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'stage', 'queueStatus', 'issue', 'updatedAt'
+                  ])
+                ) ||
+                // 6. CHANGES_REQUESTED -> WORKING (Agent Pick up user issue)
+                (
+                  jobStatus(existing()) == 'CHANGES_REQUESTED' &&
+                  jobStatus(incoming()) == 'WORKING' &&
+                  hasExistingIssue() &&
+                  existing().issue.issueType == 'user' &&
+                  incoming().issue != null &&
+                  incoming().issue.issueType == 'user' &&
+                  incoming().issue.raisedBy == 'user' &&
+                  incoming().issue.state == 'WORKING' &&
+                  incoming().issue.workingAt is timestamp &&
+                  incoming().issue.hasUnreadForAgent == false &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'stage', 'queueStatus', 'issue', 'updatedAt'
+                  ])
+                ) ||
+                // 7. ISSUE -> PENDING (User Reply / feedback to agent issue)
+                (
+                  jobStatus(existing()) == 'ISSUE' &&
+                  jobStatus(incoming()) == 'PENDING' &&
+                  hasExistingIssue() &&
+                  existing().issue.issueType == 'agent' &&
+                  incoming().issue != null &&
+                  incoming().issue.issueType == 'agent' &&
+                  incoming().issue.raisedBy == 'agent' &&
+                  incoming().issue.state == 'PENDING' &&
+                  incoming().issue.userRepliedToCurrentIssue == true &&
+                  incoming().issue.lastUserReplyAt is timestamp &&
+                  incoming().issue.hasUnreadForAgent == true &&
+                  incoming().issue.hasUnreadForUser == false &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'stage', 'queueStatus', 'humanInputs', 'issue', 'updatedAt'
+                  ])
+                ) ||
+                // 8. PENDING -> WORKING (Agent Pick up conversation)
+                (
+                  jobStatus(existing()) == 'PENDING' &&
+                  jobStatus(incoming()) == 'WORKING' &&
+                  hasExistingIssue() &&
+                  incoming().issue != null &&
+                  incoming().issue.issueType == existing().issue.issueType &&
+                  (!('raisedBy' in existing().issue) || incoming().issue.raisedBy == existing().issue.raisedBy) &&
+                  incoming().issue.state == 'WORKING' &&
+                  incoming().issue.workingAt is timestamp &&
+                  incoming().issue.hasUnreadForAgent == false &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'stage', 'queueStatus', 'issue', 'updatedAt'
+                  ])
+                ) ||
+                // 9. PENDING -> PENDING (User Reply / more feedback)
+                (
+                  jobStatus(existing()) == 'PENDING' &&
+                  jobStatus(incoming()) == 'PENDING' &&
+                  hasExistingIssue() &&
+                  incoming().issue != null &&
+                  incoming().issue.issueType == existing().issue.issueType &&
+                  (!('raisedBy' in existing().issue) || incoming().issue.raisedBy == existing().issue.raisedBy) &&
+                  incoming().issue.state == 'PENDING' &&
+                  incoming().issue.userRepliedToCurrentIssue == true &&
+                  incoming().issue.lastUserReplyAt is timestamp &&
+                  incoming().issue.hasUnreadForAgent == true &&
+                  incoming().issue.hasUnreadForUser == false &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'stage', 'queueStatus', 'humanInputs', 'issue', 'updatedAt'
+                  ])
+                ) ||
+                // 10. WORKING -> PENDING (Agent Edit files & reply OR Ask another question)
+                (
+                  jobStatus(existing()) == 'WORKING' &&
+                  jobStatus(incoming()) == 'PENDING' &&
+                  hasExistingIssue() &&
+                  incoming().issue != null &&
+                  incoming().issue.issueType == existing().issue.issueType &&
+                  (!('raisedBy' in existing().issue) || incoming().issue.raisedBy == existing().issue.raisedBy) &&
+                  incoming().issue.state == 'PENDING' &&
+                  incoming().issue.lastAgentMessageAt is timestamp &&
+                  incoming().issue.hasUnreadForUser == true &&
+                  incoming().issue.hasUnreadForAgent == false &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'stage', 'queueStatus', 'documents', 'aiModifications', 'issue', 'updatedAt'
+                  ])
+                ) ||
+                // 11. PENDING -> QUEUED (User Mark Resolved — ONLY for User issue)
+                (
+                  jobStatus(existing()) == 'PENDING' &&
+                  jobStatus(incoming()) == 'QUEUED' &&
+                  hasExistingIssue() &&
+                  existing().issue.issueType == 'user' &&
+                  incoming().stage == 'queued' &&
+                  incoming().queueStatus == 'pending' &&
+                  incoming().issue != null &&
+                  incoming().issue.issueType == 'user' &&
+                  incoming().issue.raisedBy == 'user' &&
+                  incoming().issue.state == 'RESOLVED' &&
+                  incoming().issue.resolvedAt is timestamp &&
+                  incoming().issue.hasUnreadForAgent == true &&
+                  incoming().issue.hasUnreadForUser == false &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'stage', 'queueStatus', 'issue', 'updatedAt'
+                  ])
+                ) ||
+                // 12. WORKING -> QUEUED (Agent Mark Resolved — ONLY Agent issue AFTER user replied)
+                (
+                  jobStatus(existing()) == 'WORKING' &&
+                  jobStatus(incoming()) == 'QUEUED' &&
+                  hasExistingIssue() &&
+                  existing().issue.issueType == 'agent' &&
+                  existing().issue.userRepliedToCurrentIssue == true &&
+                  incoming().stage == 'queued' &&
+                  incoming().queueStatus == 'pending' &&
+                  incoming().issue != null &&
+                  incoming().issue.issueType == 'agent' &&
+                  incoming().issue.raisedBy == 'agent' &&
+                  incoming().issue.state == 'RESOLVED' &&
+                  incoming().issue.resolvedAt is timestamp &&
+                  incoming().issue.hasUnreadForUser == true &&
+                  incoming().issue.hasUnreadForAgent == false &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'stage', 'queueStatus', 'issue', 'updatedAt'
+                  ])
+                ) ||
+                // 13. {CHANGES_REQUESTED, ISSUE, PENDING, WORKING} -> ABORTED (User Abort either issue type)
+                (
+                  jobStatus(existing()) in ['CHANGES_REQUESTED', 'ISSUE', 'PENDING', 'WORKING'] &&
+                  jobStatus(incoming()) == 'ABORTED' &&
+                  hasExistingIssue() &&
+                  incoming().abortedAt == request.time &&
+                  incoming().issue != null &&
+                  incoming().issue.issueType == existing().issue.issueType &&
+                  (!('raisedBy' in existing().issue) || incoming().issue.raisedBy == existing().issue.raisedBy) &&
+                  incoming().issue.state == 'ABORTED' &&
+                  incoming().issue.abortedAt is timestamp &&
+                  incoming().issue.hasUnreadForUser == false &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'stage', 'queueStatus', 'abortedAt', 'issue', 'updatedAt'
+                  ])
+                ) ||
+                // 14. PROCESSING -> COMPLETED (Agent Mark application completed)
+                (
+                  jobStatus(existing()) == 'PROCESSING' &&
+                  jobStatus(incoming()) == 'COMPLETED' &&
+                  incoming().stage == 'queued' &&
+                  incoming().queueStatus == 'done' &&
+                  incoming().completedAt == request.time &&
+                  incoming().processedAt == request.time &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'stage', 'queueStatus', 'completedAt', 'processedAt', 'updatedAt'
+                  ])
+                ) ||
+                // Same-status edits (only when job is not in a terminal state)
+                (
+                  jobStatus(incoming()) == jobStatus(existing()) &&
+                  (
+                    // Agent edits full job details & documents while FILTERED
+                    (
+                      jobStatus(existing()) == 'FILTERED' &&
+                      incoming().diff(existing()).affectedKeys().hasOnly([
+                        'title', 'company', 'location', 'workMode', 'postedDate', 'applicationUrl', 'description', 'aiModifications', 'documents', 'updatedAt'
+                      ])
+                    ) ||
+                    // Agent updates documents / AI modifications during PROCESSING or WORKING
+                    (
+                      jobStatus(existing()) in ['PROCESSING', 'WORKING'] &&
+                      incoming().diff(existing()).affectedKeys().hasOnly([
+                        'documents', 'aiModifications', 'updatedAt'
+                      ])
+                    ) ||
+                    // User edits draft human inputs while FILTERED
+                    (
+                      jobStatus(existing()) == 'FILTERED' &&
+                      incoming().diff(existing()).affectedKeys().hasOnly(['humanInputs', 'updatedAt'])
+                    ) ||
+                    // Clear unread flag when opening issue thread without altering issue state/messages
+                    (
+                      hasExistingIssue() &&
+                      incoming().issue != null &&
+                      incoming().issue.state == existing().issue.state &&
+                      incoming().issue.issueType == existing().issue.issueType &&
+                      (!('raisedBy' in existing().issue) || incoming().issue.raisedBy == existing().issue.raisedBy) &&
+                      incoming().issue.messages == existing().issue.messages &&
+                      (!('userRepliedToCurrentIssue' in existing().issue) || incoming().issue.userRepliedToCurrentIssue == existing().issue.userRepliedToCurrentIssue) &&
+                      incoming().diff(existing()).affectedKeys().hasOnly(['issue', 'updatedAt'])
+                    ) ||
+                    // Push email/status update or mark update read
+                    (
+                      (
+                        !('updatedAt' in incoming().update) ||
+                        incoming().update.updatedAt == null ||
+                        incoming().update.updatedAt is timestamp
+                      ) &&
+                      incoming().diff(existing()).affectedKeys().hasOnly(['update', 'updatedAt'])
+                    )
+                  )
+                )
+              )
             )
           );
 
@@ -374,13 +867,36 @@ service cloud.firestore {
           isValidId(userId) &&
           isValidId(issueId) &&
           isValidIssue(incoming(), userId) &&
-          incoming().status == 'open' &&
-          incoming().userReply == '' &&
-          incoming().repliedAt == null &&
+          incoming().status in ['waiting_for_user', 'open'] &&
           incoming().resolvedAt == null &&
+          (!('workingAt' in incoming()) || incoming().workingAt == null) &&
+          (!('reviewedAt' in incoming()) || incoming().reviewedAt == null) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
-          exists(/databases/$(database)/documents/users/$(userId));
+          exists(/databases/$(database)/documents/users/$(userId)) &&
+          (
+            // Agent creates issue (including legacy clients omitting createdBy)
+            (
+              (!('createdBy' in incoming()) || incoming().createdBy == 'agent') &&
+              incoming().userReply == '' &&
+              incoming().repliedAt == null &&
+              (!('lastUserReplyAt' in incoming()) || incoming().lastUserReplyAt == null) &&
+              (!('lastAgentMessageAt' in incoming()) || incoming().lastAgentMessageAt == request.time) &&
+              (!('hasUnreadForAgent' in incoming()) || incoming().hasUnreadForAgent == false) &&
+              (!('hasUnreadForUser' in incoming()) || incoming().hasUnreadForUser == true)
+            ) ||
+            // User raises issue or submits job modification feedback
+            (
+              incoming().createdBy == 'user' &&
+              incoming().status == 'waiting_for_user' &&
+              incoming().userReply.size() >= 1 &&
+              incoming().repliedAt == request.time &&
+              incoming().lastUserReplyAt == request.time &&
+              (!('lastAgentMessageAt' in incoming()) || incoming().lastAgentMessageAt == null) &&
+              incoming().hasUnreadForAgent == true &&
+              incoming().hasUnreadForUser == false
+            )
+          );
 
         allow update: if isOwner(userId) &&
           isValidId(userId) &&
@@ -391,31 +907,80 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           (
-            // Action: User forwards or updates reply to Agent
+            // Action: User sends conversational reply without changing status (Pending / Working stays as-is)
             (
-              incoming().status == 'replied' &&
+              incoming().userReply.size() >= 1 &&
+              incoming().repliedAt == request.time &&
+              incoming().lastUserReplyAt == request.time &&
+              incoming().hasUnreadForAgent == true &&
+              incoming().hasUnreadForUser == false &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'messages', 'userReply', 'repliedAt', 'lastUserReplyAt', 'hasUnreadForAgent', 'hasUnreadForUser', 'updatedAt'
+              ])
+            ) ||
+            // Action: User submits job feedback or replies after Marked for Review / Resolved -> moves back to Pending
+            (
+              incoming().status == 'waiting_for_user' &&
+              incoming().userReply.size() >= 1 &&
+              incoming().repliedAt == request.time &&
+              incoming().lastUserReplyAt == request.time &&
+              incoming().hasUnreadForAgent == true &&
+              incoming().hasUnreadForUser == false &&
+              incoming().resolvedAt == null &&
+              (!('workingAt' in incoming()) || incoming().workingAt == null) &&
+              (!('reviewedAt' in incoming()) || incoming().reviewedAt == null) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'messages', 'userReply', 'status', 'repliedAt', 'lastUserReplyAt', 'hasUnreadForAgent', 'hasUnreadForUser', 'workingAt', 'reviewedAt', 'resolvedAt', 'updatedAt'
+              ])
+            ) ||
+            // Action: Legacy User reply (backwards compatibility for older Android builds)
+            (
+              incoming().status in ['working', 'replied'] &&
               incoming().userReply.size() >= 1 &&
               incoming().repliedAt == request.time &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'userReply', 'status', 'repliedAt', 'updatedAt'
               ])
             ) ||
-            // Action: Agent resolves issue
+            // Action: Agent sends conversational reply (optionally setting any of the 4 stages)
             (
-              incoming().status == 'resolved' &&
-              incoming().resolvedAt == request.time &&
+              incoming().status in ['waiting_for_user', 'working', 'marked_for_review', 'resolved'] &&
+              incoming().lastAgentMessageAt == request.time &&
+              incoming().hasUnreadForUser == true &&
+              incoming().hasUnreadForAgent == false &&
+              (incoming().status == 'resolved' ? incoming().resolvedAt == request.time : incoming().resolvedAt == null) &&
+              (incoming().status != 'working'
+                ? (!('workingAt' in incoming()) || incoming().workingAt == null)
+                : (existing().status == 'working' || incoming().workingAt == request.time)) &&
+              (incoming().status != 'marked_for_review'
+                ? (!('reviewedAt' in incoming()) || incoming().reviewedAt == null)
+                : (existing().status == 'marked_for_review' || incoming().reviewedAt == request.time)) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'status', 'resolvedAt', 'updatedAt'
+                'messages', 'status', 'lastAgentMessageAt', 'hasUnreadForUser', 'hasUnreadForAgent', 'workingAt', 'reviewedAt', 'resolvedAt', 'updatedAt'
               ])
             ) ||
-            // Action: Agent reopens issue
+            // Action: Update issue stage (Pending / Working on issue / Marked for Review / Resolved)
             (
-              incoming().status == 'open' &&
-              incoming().resolvedAt == null &&
+              incoming().status in ['waiting_for_user', 'working', 'marked_for_review', 'resolved', 'open'] &&
+              (incoming().status == 'resolved' ? incoming().resolvedAt == request.time : incoming().resolvedAt == null) &&
+              (incoming().status == 'working'
+                ? incoming().workingAt == request.time
+                : (!('workingAt' in incoming()) || incoming().workingAt == null)) &&
+              (incoming().status == 'marked_for_review'
+                ? incoming().reviewedAt == request.time
+                : (!('reviewedAt' in incoming()) || incoming().reviewedAt == null)) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'status', 'resolvedAt', 'updatedAt'
+                'status', 'workingAt', 'reviewedAt', 'resolvedAt', 'hasUnreadForAgent', 'hasUnreadForUser', 'updatedAt'
               ])
             ) ||
+            // Action: Clear unread indicator when Agent opens issue
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'hasUnreadForAgent', 'updatedAt'
+            ]) ||
+            // Action: Clear unread indicator when User opens issue
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'hasUnreadForUser', 'updatedAt'
+            ]) ||
             // Action: Sync denormalized jobSerialNumber when jobs are renumbered on delete
             incoming().diff(existing()).affectedKeys().hasOnly([
               'jobSerialNumber', 'updatedAt'
@@ -426,6 +991,30 @@ service cloud.firestore {
           isValidId(userId) &&
           isValidId(issueId) &&
           existing().ownerId == request.auth.uid;
+      }
+
+      // ===== /users/{userId}/preferences/{prefId} (single doc: 'profile') =====
+      match /preferences/{prefId} {
+        allow get: if isOwner(userId) && isValidId(userId) && prefId == 'profile';
+        allow list: if false;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          prefId == 'profile' &&
+          isValidUserPreferences(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          prefId == 'profile' &&
+          isValidUserPreferences(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time;
+
+        allow delete: if false;
       }
     }
   }

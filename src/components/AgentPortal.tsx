@@ -7,7 +7,6 @@ import {
   Form,
   Input,
   Popconfirm,
-  Radio,
   Select,
   Spin,
   Table,
@@ -15,39 +14,35 @@ import {
 } from 'antd';
 import type { TableColumnsType } from 'antd';
 import {
-  AlertCircle,
   ArrowLeft,
   ArrowLeftRight,
   Database,
-  ExternalLink,
   Pencil,
+  Play,
   Plus,
-  Send,
   Trash2,
+  Wrench,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
-import { DOCUMENT_CATEGORY_LABELS, DOCUMENT_CATEGORY_OPTIONS } from '../store/seedData';
+import { DOCUMENT_CATEGORY_OPTIONS } from '../store/seedData';
 import { LIMITS, normalizePostedDate } from '../firebase/validators';
 import type {
   AgentTab,
-  CreateIssueInput,
   CreateOrUpdateJobInput,
-  IssueRecord,
-  IssueStatus,
   JobDocumentInput,
   JobRecord,
-  QueueStatus,
-  UpdateStatus,
+  JobStatus,
 } from '../types';
 import {
-  formatPostedLabel,
   formatSerial,
   formatTimestamp,
-  IssueStatusText,
-  QueueStatusText,
-  UpdateStatusText,
+  getJobTabForStatus,
+  IssueRaiserBadge,
+  JOB_TAB_LABELS,
+  JobStatusText,
 } from './StatusIndicator';
-import { IssueDetailView } from './IssueDetailView';
+import { JobDetailView } from './JobDetailView';
+import { UserDetailsView } from './UserDetailsView';
 
 const { TextArea } = Input;
 
@@ -55,9 +50,7 @@ type AgentSubView =
   | { mode: 'list' }
   | { mode: 'create' }
   | { mode: 'edit'; jobId: string }
-  | { mode: 'process'; jobId: string }
-  | { mode: 'create-issue'; presetJobId?: string }
-  | { mode: 'issue'; issueId: string };
+  | { mode: 'detail'; jobId: string };
 
 const EMPTY_CREATE_DOCUMENTS: JobDocumentInput[] = [
   {
@@ -78,7 +71,6 @@ export function AgentPortal() {
   const {
     user,
     jobs,
-    issues,
     dataLoading,
     cloudError,
     sampleSeeded,
@@ -87,95 +79,148 @@ export function AgentPortal() {
     updateJob,
     deleteJob,
     updateJobDocuments,
-    setQueueStatus,
+    pickUpQueuedJob,
+    completeJob,
+    raiseAgentIssue,
+    pickUpIssue,
+    replyAgentIssueChanges,
+    askAgentIssueQuestion,
+    resolveJobIssue,
+    markJobIssueSeen,
     pushJobUpdate,
-    createIssue,
-    setIssueStatus,
-    deleteIssue,
     loadSampleData,
   } = useAppStore();
   const { message, notification } = App.useApp();
 
-  const [activeTab, setActiveTab] = useState<AgentTab>('assigned');
+  const [activeTab, setActiveTab] = useState<AgentTab>('filtered');
   const [subView, setSubView] = useState<AgentSubView>({ mode: 'list' });
   const [savingJob, setSavingJob] = useState(false);
-  const [savingDocs, setSavingDocs] = useState(false);
-  const [sendingUpdate, setSendingUpdate] = useState(false);
-  const [submittingIssue, setSubmittingIssue] = useState(false);
   const [seeding, setSeeding] = useState(false);
+  const [busyRowId, setBusyRowId] = useState<string | null>(null);
   const [jobForm] = Form.useForm<CreateOrUpdateJobInput>();
-  const [issueForm] = Form.useForm<CreateIssueInput>();
-  const [updateForm] = Form.useForm<{
-    status: Exclude<UpdateStatus, 'waiting'>;
-    headline: string;
-    summary: string;
-  }>();
-  const [processDocs, setProcessDocs] = useState<JobDocumentInput[]>([]);
-  const seenReplyTimestamps = useRef<Record<string, string | null> | null>(null);
+
+  const seenAgentWorkflowRef = useRef<
+    Record<string, { status: JobStatus; lastUserReplyAt: string | null }>
+  >({});
+  const workflowInitRef = useRef(false);
 
   useEffect(() => {
     if (
       !dataLoading &&
-      (subView.mode === 'edit' || subView.mode === 'process') &&
+      (subView.mode === 'edit' || subView.mode === 'detail') &&
       !jobs.some((j) => j.id === subView.jobId)
     ) {
       setSubView({ mode: 'list' });
-      message.info('This job was rejected or deleted from Firestore.');
+      message.info('This job was deleted from Firestore.');
     }
   }, [dataLoading, jobs, subView, message]);
 
-  useEffect(() => {
-    if (
-      !dataLoading &&
-      subView.mode === 'issue' &&
-      !issues.some((i) => i.id === subView.issueId)
-    ) {
-      setSubView({ mode: 'list' });
-      message.info('This issue was deleted from Firestore.');
-    }
-  }, [dataLoading, issues, subView, message]);
-
+  // Real-time notifications for User actions (Approve, Feedback, Reply, Resolve, Abort)
   useEffect(() => {
     if (dataLoading) return;
-    if (seenReplyTimestamps.current === null) {
-      const initial: Record<string, string | null> = {};
-      for (const iss of issues) initial[iss.id] = iss.repliedAt;
-      seenReplyTimestamps.current = initial;
+    if (!workflowInitRef.current) {
+      const init: Record<string, { status: JobStatus; lastUserReplyAt: string | null }> = {};
+      for (const job of jobs) {
+        init[job.id] = {
+          status: job.status,
+          lastUserReplyAt: job.issue?.lastUserReplyAt ?? null,
+        };
+      }
+      seenAgentWorkflowRef.current = init;
+      workflowInitRef.current = true;
       return;
     }
-    const prevMap = seenReplyTimestamps.current;
-    for (const iss of issues) {
-      const prevTs = prevMap[iss.id];
-      if (iss.status === 'replied' && iss.repliedAt && iss.repliedAt !== prevTs) {
-        notification.info({
-          title: `User replied to Issue #${formatSerial(iss.serialNumber)}`,
-          description: `Job #${formatSerial(iss.jobSerialNumber)} — ${iss.jobTitle}`,
-          placement: 'topRight',
-          duration: 6,
-          onClick: () => {
-            setActiveTab('issues');
-            setSubView({ mode: 'issue', issueId: iss.id });
-          },
-        });
-      }
-      prevMap[iss.id] = iss.repliedAt;
-    }
-  }, [dataLoading, issues, notification]);
 
-  const assignedJobs = useMemo(
-    () => [...jobs].sort((a, b) => b.serialNumber - a.serialNumber),
+    const prevMap = seenAgentWorkflowRef.current;
+    for (const job of jobs) {
+      const prev = prevMap[job.id];
+      const nextUserReplyAt = job.issue?.lastUserReplyAt ?? null;
+      if (prev) {
+        const statusChanged = prev.status !== job.status;
+        const newUserReply =
+          nextUserReplyAt && nextUserReplyAt !== prev.lastUserReplyAt;
+
+        if (job.status === 'QUEUED' && prev.status === 'FILTERED') {
+          notification.success({
+            title: `User approved Job #${formatSerial(job.serialNumber)}`,
+            description: `${job.title} — ready in Approved / Queue (QUEUED)`,
+            placement: 'topRight',
+            duration: 6,
+            onClick: () => {
+              setActiveTab('queue');
+              setSubView({ mode: 'detail', jobId: job.id });
+            },
+          });
+        } else if (job.status === 'CHANGES_REQUESTED' && statusChanged) {
+          notification.warning({
+            title: `User requested changes on #${formatSerial(job.serialNumber)}`,
+            description: `${job.title} — User Issue opened (CHANGES_REQUESTED)`,
+            placement: 'topRight',
+            duration: 6,
+            onClick: () => {
+              setActiveTab('issues');
+              setSubView({ mode: 'detail', jobId: job.id });
+            },
+          });
+        } else if (job.status === 'PENDING' && (newUserReply || prev.status === 'ISSUE')) {
+          notification.info({
+            title: `User replied on #${formatSerial(job.serialNumber)}`,
+            description: `${job.title} — status is now PENDING`,
+            placement: 'topRight',
+            duration: 6,
+            onClick: () => {
+              setActiveTab('issues');
+              setSubView({ mode: 'detail', jobId: job.id });
+            },
+          });
+        } else if (
+          job.status === 'QUEUED' &&
+          prev.status === 'PENDING' &&
+          job.issue?.issueType === 'user'
+        ) {
+          notification.success({
+            title: `User marked Issue Resolved on #${formatSerial(job.serialNumber)}`,
+            description: `${job.title} — moved automatically to Approved / Queue (QUEUED)`,
+            placement: 'topRight',
+            duration: 6,
+            onClick: () => {
+              setActiveTab('queue');
+              setSubView({ mode: 'detail', jobId: job.id });
+            },
+          });
+        } else if (job.status === 'ABORTED' && statusChanged) {
+          notification.error({
+            title: `User aborted #${formatSerial(job.serialNumber)}`,
+            description: `${job.title} — status set to ABORTED`,
+            placement: 'topRight',
+            duration: 6,
+            onClick: () => {
+              setSubView({ mode: 'detail', jobId: job.id });
+            },
+          });
+        }
+      }
+      prevMap[job.id] = {
+        status: job.status,
+        lastUserReplyAt: nextUserReplyAt,
+      };
+    }
+  }, [dataLoading, jobs, notification]);
+
+  const filteredJobs = useMemo(
+    () =>
+      jobs
+        .filter((j) => getJobTabForStatus(j.status) === 'filtered')
+        .sort((a, b) => b.serialNumber - a.serialNumber),
     [jobs],
   );
 
-  const pendingActionJobs = useMemo(
+  const queuedJobs = useMemo(
     () =>
       jobs
-        .filter((j) => j.stage === 'queued')
+        .filter((j) => getJobTabForStatus(j.status) === 'queue')
         .sort((a, b) => {
-          const rank: Record<QueueStatus, number> = { pending: 0, working: 1, done: 2 };
-          if (rank[a.queueStatus] !== rank[b.queueStatus]) {
-            return rank[a.queueStatus] - rank[b.queueStatus];
-          }
+          if (a.status !== b.status) return a.status === 'PROCESSING' ? -1 : 1;
           const ta = a.approvedAt ? new Date(a.approvedAt).getTime() : 0;
           const tb = b.approvedAt ? new Date(b.approvedAt).getTime() : 0;
           return tb - ta;
@@ -183,34 +228,57 @@ export function AgentPortal() {
     [jobs],
   );
 
-  const openCount = useMemo(
-    () => pendingActionJobs.filter((j) => j.queueStatus !== 'done').length,
-    [pendingActionJobs],
-  );
-
-  const unresolvedIssuesCount = useMemo(
-    () => issues.filter((i) => i.status !== 'resolved').length,
-    [issues],
-  );
-
-  const sortedIssues = useMemo(() => {
-    const rank: Record<IssueStatus, number> = { replied: 0, open: 1, resolved: 2 };
-    return [...issues].sort((a, b) => {
-      if (rank[a.status] !== rank[b.status]) return rank[a.status] - rank[b.status];
-      return b.serialNumber - a.serialNumber;
-    });
-  }, [issues]);
-
-  const issueJobOptions = useMemo(() => {
-    const ordered = [...jobs].sort((a, b) => {
-      if (a.stage !== b.stage) return a.stage === 'queued' ? -1 : 1;
-      return a.serialNumber - b.serialNumber;
-    });
-    return ordered.map((j) => ({
-      value: j.id,
-      label: `#${formatSerial(j.serialNumber)} — ${j.title}${j.company ? ` (${j.company})` : ''}`,
-    }));
+  // Priority in Agent Issues tab:
+  // 1) WORKING (sorted by workingAt newest first)
+  // 2) CHANGES_REQUESTED & PENDING (sorted by lastUserReplyAt newest first)
+  // 3) ISSUE (waiting for user reply)
+  const issueJobs = useMemo(() => {
+    const rank = (status: JobStatus): number => {
+      if (status === 'WORKING') return 0;
+      if (status === 'CHANGES_REQUESTED' || status === 'PENDING') return 1;
+      return 2;
+    };
+    return jobs
+      .filter((j) => getJobTabForStatus(j.status) === 'issues')
+      .sort((a, b) => {
+        const ra = rank(a.status);
+        const rb = rank(b.status);
+        if (ra !== rb) return ra - rb;
+        if (a.status === 'WORKING') {
+          const aw = new Date(a.issue?.workingAt || a.updatedAt).getTime();
+          const bw = new Date(b.issue?.workingAt || b.updatedAt).getTime();
+          return bw - aw;
+        }
+        const au = a.issue?.lastUserReplyAt
+          ? new Date(a.issue.lastUserReplyAt).getTime()
+          : 0;
+        const bu = b.issue?.lastUserReplyAt
+          ? new Date(b.issue.lastUserReplyAt).getTime()
+          : 0;
+        if (au !== bu) return bu - au;
+        return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+      });
   }, [jobs]);
+
+  const unreadAgentIssuesCount = useMemo(
+    () => issueJobs.filter((j) => Boolean(j.issue?.hasUnreadForAgent)).length,
+    [issueJobs],
+  );
+
+  const completedJobs = useMemo(
+    () =>
+      jobs
+        .filter((j) => getJobTabForStatus(j.status) === 'completed')
+        .sort((a, b) => {
+          const ta = new Date(a.completedAt || a.processedAt || a.updatedAt).getTime();
+          const tb = new Date(b.completedAt || b.processedAt || b.updatedAt).getTime();
+          return tb - ta;
+        }),
+    [jobs],
+  );
+
+  const detailJob =
+    subView.mode === 'detail' ? jobs.find((j) => j.id === subView.jobId) || null : null;
 
   const openCreateView = () => {
     jobForm.resetFields();
@@ -244,25 +312,6 @@ export function AgentPortal() {
     setSubView({ mode: 'edit', jobId: job.id });
   };
 
-  const openProcessView = (job: JobRecord) => {
-    setProcessDocs(
-      job.documents.map((d) => ({
-        id: d.id,
-        category: d.category,
-        title: d.title,
-        overleafUrl: d.overleafUrl,
-        description: d.description,
-      })),
-    );
-    updateForm.resetFields();
-    updateForm.setFieldsValue({
-      status: 'update',
-      headline: '',
-      summary: '',
-    });
-    setSubView({ mode: 'process', jobId: job.id });
-  };
-
   const handleSaveJob = async (values: CreateOrUpdateJobInput) => {
     const cleanDocs = (values.documents || []).filter(
       (d) => d && (d.title?.trim() || d.overleafUrl?.trim()),
@@ -282,90 +331,20 @@ export function AgentPortal() {
       if (subView.mode === 'edit') {
         const ok = await updateJob(subView.jobId, payload);
         if (ok) {
-          message.success('Assigned job updated in Firestore');
+          message.success('Job updated in Firestore');
           setSubView({ mode: 'list' });
-          setActiveTab('assigned');
+          setActiveTab('filtered');
         }
       } else {
         const ok = await createJob(payload);
         if (ok) {
-          message.success('Job saved to Firestore — live in User Filtered Jobs');
+          message.success('Job created in Filtered (FILTERED)');
           setSubView({ mode: 'list' });
-          setActiveTab('assigned');
+          setActiveTab('filtered');
         }
       }
     } finally {
       setSavingJob(false);
-    }
-  };
-
-  const handleUpdateProcessDoc = (index: number, patch: Partial<JobDocumentInput>) => {
-    setProcessDocs((prev) =>
-      prev.map((doc, idx) => (idx === index ? { ...doc, ...patch } : doc)),
-    );
-  };
-
-  const handleAddProcessDoc = () => {
-    if (processDocs.length >= LIMITS.maxDocumentsPerJob) {
-      message.warning(`Maximum ${LIMITS.maxDocumentsPerJob} documents per job.`);
-      return;
-    }
-    setProcessDocs((prev) => [
-      ...prev,
-      {
-        category: 'others',
-        title: '',
-        overleafUrl: '',
-        description: '',
-      },
-    ]);
-  };
-
-  const handleRemoveProcessDoc = (index: number) => {
-    setProcessDocs((prev) => prev.filter((_, idx) => idx !== index));
-  };
-
-  const handleSaveProcessedDocs = async (jobId: string) => {
-    setSavingDocs(true);
-    try {
-      const ok = await updateJobDocuments(jobId, processDocs);
-      if (ok) message.success('Documents saved to Firestore');
-    } finally {
-      setSavingDocs(false);
-    }
-  };
-
-  const handleStatusChange = async (jobId: string, nextStatus: QueueStatus) => {
-    const ok = await setQueueStatus(jobId, nextStatus);
-    if (ok) {
-      const label =
-        nextStatus === 'pending'
-          ? 'Pending'
-          : nextStatus === 'working'
-            ? 'Working'
-            : 'Done';
-      message.success(`Status updated to ${label}`);
-    }
-  };
-
-  const handlePushUpdate = async (
-    jobId: string,
-    values: {
-      status: Exclude<UpdateStatus, 'waiting'>;
-      headline: string;
-      summary: string;
-    },
-  ) => {
-    setSendingUpdate(true);
-    try {
-      const ok = await pushJobUpdate(jobId, values);
-      if (ok) {
-        message.success('Update pushed to User Updates tab via Firestore');
-        updateForm.resetFields();
-        updateForm.setFieldsValue({ status: 'update', headline: '', summary: '' });
-      }
-    } finally {
-      setSendingUpdate(false);
     }
   };
 
@@ -379,42 +358,12 @@ export function AgentPortal() {
     }
   };
 
-  const openCreateIssueView = (presetJobId?: string) => {
-    issueForm.resetFields();
-    issueForm.setFieldsValue({
-      jobId: presetJobId || pendingActionJobs[0]?.id || jobs[0]?.id,
-      message: '',
-    });
-    setSubView({ mode: 'create-issue', presetJobId });
-  };
-
-  const handleSubmitIssue = async (values: CreateIssueInput) => {
-    setSubmittingIssue(true);
-    try {
-      const ok = await createIssue(values);
-      if (ok) {
-        message.success('Issue submitted to User Issues tab');
-        issueForm.resetFields();
-        setSubView({ mode: 'list' });
-        setActiveTab('issues');
-      }
-    } finally {
-      setSubmittingIssue(false);
-    }
-  };
-
-  const processingJob =
-    subView.mode === 'process' ? jobs.find((j) => j.id === subView.jobId) || null : null;
-
-  const selectedIssue =
-    subView.mode === 'issue' ? issues.find((i) => i.id === subView.issueId) || null : null;
-
-  const assignedColumns: TableColumnsType<JobRecord> = [
+  const filteredColumns: TableColumnsType<JobRecord> = [
     {
       title: '#',
       dataIndex: 'serialNumber',
       key: 'serialNumber',
-      width: 72,
+      width: 68,
       render: (num: number) => (
         <span className="font-mono-num text-sm text-slate-500">{formatSerial(num)}</span>
       ),
@@ -434,23 +383,27 @@ export function AgentPortal() {
       ),
     },
     {
-      title: 'Stage',
-      key: 'stage',
-      width: 150,
-      render: (_: unknown, record: JobRecord) =>
-        record.stage === 'filtered' ? (
-          <span className="text-sm text-slate-600 whitespace-nowrap">Filtered Jobs</span>
-        ) : (
-          <QueueStatusText status={record.queueStatus} />
-        ),
+      title: 'Status',
+      dataIndex: 'status',
+      key: 'status',
+      width: 140,
+      render: (status: JobStatus) => <JobStatusText status={status} />,
     },
     {
       title: '',
       key: 'actions',
-      width: 136,
+      width: 210,
       align: 'right',
       render: (_: unknown, record: JobRecord) => (
         <div className="inline-flex items-center gap-1">
+          <Button
+            type="default"
+            size="small"
+            onClick={() => setSubView({ mode: 'detail', jobId: record.id })}
+            className="h-9 px-3 whitespace-nowrap"
+          >
+            View
+          </Button>
           <Button
             type="text"
             size="small"
@@ -461,7 +414,7 @@ export function AgentPortal() {
           />
           <Popconfirm
             title="Delete this job?"
-            description="It will be removed from Firestore for both Agent and User portals."
+            description="Removes the job completely from Firestore for both portals."
             okText="Delete"
             okButtonProps={{ danger: true }}
             onConfirm={async () => {
@@ -487,12 +440,12 @@ export function AgentPortal() {
     },
   ];
 
-  const pendingColumns: TableColumnsType<JobRecord> = [
+  const queueColumns: TableColumnsType<JobRecord> = [
     {
       title: '#',
       dataIndex: 'serialNumber',
       key: 'serialNumber',
-      width: 72,
+      width: 68,
       render: (num: number) => (
         <span className="font-mono-num text-sm text-slate-500">{formatSerial(num)}</span>
       ),
@@ -505,38 +458,62 @@ export function AgentPortal() {
         <div className="min-w-0 max-w-xl">
           <div className="text-[15px] font-medium text-slate-900 leading-snug">{title}</div>
           <div className="text-xs text-slate-500 mt-0.5 truncate">
-            {record.humanInputs
-              ? `Human input: ${record.humanInputs}`
-              : 'No additional human notes provided'}
+            {record.company}
+            {record.humanInputs ? ` · Feedback: ${record.humanInputs}` : ''}
           </div>
         </div>
       ),
     },
     {
       title: 'Status',
-      dataIndex: 'queueStatus',
-      key: 'queueStatus',
-      width: 132,
-      render: (status: QueueStatus) => <QueueStatusText status={status} />,
+      dataIndex: 'status',
+      key: 'status',
+      width: 150,
+      render: (status: JobStatus) => <JobStatusText status={status} />,
     },
     {
       title: '',
       key: 'actions',
-      width: 165,
+      width: 220,
       align: 'right',
       render: (_: unknown, record: JobRecord) => (
-        <Button
-          type={record.queueStatus === 'pending' ? 'primary' : 'default'}
-          onClick={() => openProcessView(record)}
-          className="h-9 px-4 whitespace-nowrap"
-        >
-          Review &amp; Process
-        </Button>
+        <div className="inline-flex items-center justify-end gap-2">
+          {record.status === 'QUEUED' && (
+            <Button
+              type="primary"
+              size="small"
+              icon={<Play className="h-3.5 w-3.5" aria-hidden="true" />}
+              loading={busyRowId === record.id}
+              onClick={async () => {
+                setBusyRowId(record.id);
+                try {
+                  const ok = await pickUpQueuedJob(record.id);
+                  if (ok) {
+                    message.success('Picked up job — status is now PROCESSING');
+                    setSubView({ mode: 'detail', jobId: record.id });
+                  }
+                } finally {
+                  setBusyRowId(null);
+                }
+              }}
+              className="h-9 px-3 whitespace-nowrap"
+            >
+              Pick up job
+            </Button>
+          )}
+          <Button
+            type={record.status === 'PROCESSING' ? 'primary' : 'default'}
+            onClick={() => setSubView({ mode: 'detail', jobId: record.id })}
+            className="h-9 px-4 whitespace-nowrap"
+          >
+            {record.status === 'PROCESSING' ? 'Apply & Manage' : 'View'}
+          </Button>
+        </div>
       ),
     },
   ];
 
-  const issueColumns: TableColumnsType<IssueRecord> = [
+  const issueColumns: TableColumnsType<JobRecord> = [
     {
       title: '#',
       dataIndex: 'serialNumber',
@@ -547,25 +524,119 @@ export function AgentPortal() {
       ),
     },
     {
-      title: 'Job ID',
-      dataIndex: 'jobSerialNumber',
-      key: 'jobSerialNumber',
-      width: 92,
+      title: 'Issue & Conversation',
+      dataIndex: 'title',
+      key: 'title',
+      render: (title: string, record: JobRecord) => {
+        const iss = record.issue;
+        const msgs = iss?.messages ?? [];
+        const lastMsg = msgs[msgs.length - 1];
+        const preview = lastMsg
+          ? `${lastMsg.sender === 'user' ? 'User' : 'Agent'}: ${lastMsg.body}`
+          : 'Open issue conversation';
+        return (
+          <div className="min-w-0 max-w-xl space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`text-[15px] leading-snug ${
+                  iss?.hasUnreadForAgent
+                    ? 'font-semibold text-slate-900'
+                    : 'font-medium text-slate-900'
+                }`}
+              >
+                {title}
+              </span>
+              {iss && <IssueRaiserBadge issueType={iss.issueType} />}
+              {iss?.hasUnreadForAgent && (
+                <span className="text-[11px] font-semibold text-red-600 whitespace-nowrap">
+                  New reply
+                </span>
+              )}
+            </div>
+            <div className="text-xs text-slate-600 truncate">{preview}</div>
+            <div className="font-mono-num text-[11px] text-slate-400">
+              {record.company} · {msgs.length} {msgs.length === 1 ? 'msg' : 'msgs'}
+              {record.status === 'WORKING' && iss?.workingAt
+                ? ` · Working since ${formatTimestamp(iss.workingAt)}`
+                : iss?.lastUserReplyAt
+                  ? ` · User replied ${formatTimestamp(iss.lastUserReplyAt)}`
+                  : ` · Updated ${formatTimestamp(record.updatedAt)}`}
+            </div>
+          </div>
+        );
+      },
+    },
+    {
+      title: 'Status',
+      dataIndex: 'status',
+      key: 'status',
+      width: 210,
+      render: (status: JobStatus) => <JobStatusText status={status} />,
+    },
+    {
+      title: '',
+      key: 'actions',
+      width: 200,
+      align: 'right',
+      render: (_: unknown, record: JobRecord) => (
+        <div className="inline-flex items-center justify-end gap-2">
+          {(record.status === 'CHANGES_REQUESTED' || record.status === 'PENDING') && (
+            <Button
+              type="primary"
+              size="small"
+              icon={<Wrench className="h-3.5 w-3.5" aria-hidden="true" />}
+              loading={busyRowId === record.id}
+              onClick={async () => {
+                setBusyRowId(record.id);
+                try {
+                  const ok = await pickUpIssue(record.id);
+                  if (ok) {
+                    message.success('Picked up issue — status is now WORKING');
+                    setSubView({ mode: 'detail', jobId: record.id });
+                  }
+                } finally {
+                  setBusyRowId(null);
+                }
+              }}
+              className="h-9 px-3 whitespace-nowrap"
+            >
+              Pick up
+            </Button>
+          )}
+          <Button
+            type={record.status === 'WORKING' ? 'primary' : 'default'}
+            onClick={() => setSubView({ mode: 'detail', jobId: record.id })}
+            className="h-9 px-4 whitespace-nowrap"
+          >
+            {record.status === 'WORKING' ? 'Work on Issue' : 'View'}
+          </Button>
+        </div>
+      ),
+    },
+  ];
+
+  const completedColumns: TableColumnsType<JobRecord> = [
+    {
+      title: '#',
+      dataIndex: 'serialNumber',
+      key: 'serialNumber',
+      width: 68,
       render: (num: number) => (
-        <span className="font-mono-num text-sm text-slate-600">#{formatSerial(num)}</span>
+        <span className="font-mono-num text-sm text-slate-500">{formatSerial(num)}</span>
       ),
     },
     {
-      title: 'Issue',
-      dataIndex: 'jobTitle',
-      key: 'jobTitle',
-      render: (title: string, record: IssueRecord) => (
-        <div className="min-w-0 max-w-xl">
-          <div className="text-[15px] font-medium text-slate-900 leading-snug">{title}</div>
-          <div className="text-xs text-slate-500 mt-0.5 truncate">
-            {record.status === 'replied' && record.userReply
-              ? `Reply: ${record.userReply}`
-              : record.message}
+      title: 'Job Title',
+      dataIndex: 'title',
+      key: 'title',
+      render: (title: string, record: JobRecord) => (
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[15px] font-medium text-slate-900 leading-snug">{title}</span>
+          </div>
+          <div className="text-xs text-slate-500 truncate">
+            {record.company} · {record.location} · Completed{' '}
+            {formatTimestamp(record.completedAt || record.processedAt || record.updatedAt)}
           </div>
         </div>
       ),
@@ -574,66 +645,41 @@ export function AgentPortal() {
       title: 'Status',
       dataIndex: 'status',
       key: 'status',
-      width: 120,
-      render: (status: IssueStatus) => <IssueStatusText status={status} />,
+      width: 150,
+      render: (status: JobStatus) => <JobStatusText status={status} />,
     },
     {
       title: '',
       key: 'actions',
-      width: 148,
+      width: 110,
       align: 'right',
-      render: (_: unknown, record: IssueRecord) => (
-        <div className="inline-flex items-center justify-end gap-1">
-          <Button
-            type={record.status === 'replied' ? 'primary' : 'default'}
-            onClick={() => setSubView({ mode: 'issue', issueId: record.id })}
-            className="h-9 px-4 whitespace-nowrap"
-          >
-            View
-          </Button>
-          <Popconfirm
-            title="Delete this issue?"
-            description="Removes the issue from Firestore for both Agent and User."
-            okText="Delete"
-            okButtonProps={{ danger: true }}
-            onConfirm={async () => {
-              const ok = await deleteIssue(record.id);
-              if (ok) message.success('Issue deleted from Firestore');
-            }}
-          >
-            <Button
-              type="text"
-              size="small"
-              aria-label={`Delete issue #${formatSerial(record.serialNumber)}`}
-              icon={
-                <Trash2
-                  className="h-4 w-4 text-slate-500 hover:text-red-600"
-                  aria-hidden="true"
-                />
-              }
-              className="h-9 w-9"
-            />
-          </Popconfirm>
-        </div>
+      render: (_: unknown, record: JobRecord) => (
+        <Button
+          type="text"
+          onClick={() => setSubView({ mode: 'detail', jobId: record.id })}
+          className="h-9 px-3 text-slate-600 hover:!text-slate-900 whitespace-nowrap"
+        >
+          View
+        </Button>
       ),
     },
   ];
 
   const tabItems = [
     {
-      key: 'assigned',
+      key: 'filtered',
       label: (
         <span className="inline-flex items-center gap-2 whitespace-nowrap">
-          <span>Assigned Jobs</span>
-          <span className="font-mono-num text-xs text-slate-400">{assignedJobs.length}</span>
+          <span>{JOB_TAB_LABELS.filtered}</span>
+          <span className="font-mono-num text-xs text-slate-400">{filteredJobs.length}</span>
         </span>
       ),
       children: (
         <div className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <p className="text-sm text-slate-500 m-0">
-              Changes made here sync live via Cloud Firestore to the user&apos;s web &amp; Android
-              Filtered Jobs tab.
+              Jobs added here start as <strong>FILTERED</strong> and sync live to the User&apos;s
+              Filtered tab for decision.
             </p>
             <Button
               type="primary"
@@ -645,17 +691,21 @@ export function AgentPortal() {
             </Button>
           </div>
 
-          {assignedJobs.length === 0 ? (
+          {filteredJobs.length === 0 ? (
             <div className="bg-white border border-slate-200 rounded-xl py-16 px-6">
               <Empty
-                description="No jobs in Cloud Firestore yet. Add your first tailored job listing or load sample records."
+                description={
+                  jobs.length === 0
+                    ? 'No jobs in Cloud Firestore yet. Add a filtered job or load sample records.'
+                    : 'No jobs currently in FILTERED status.'
+                }
                 image={Empty.PRESENTED_IMAGE_SIMPLE}
               >
                 <div className="flex flex-wrap items-center justify-center gap-2">
                   <Button type="primary" onClick={openCreateView}>
                     Add New Job
                   </Button>
-                  {!sampleSeeded && (
+                  {jobs.length === 0 && !sampleSeeded && (
                     <Button
                       loading={seeding}
                       icon={<Database className="h-4 w-4" aria-hidden="true" />}
@@ -671,10 +721,10 @@ export function AgentPortal() {
             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden job-table">
               <Table<JobRecord>
                 rowKey="id"
-                columns={assignedColumns}
-                dataSource={assignedJobs}
+                columns={filteredColumns}
+                dataSource={filteredJobs}
                 pagination={false}
-                scroll={{ x: 560 }}
+                scroll={{ x: 640 }}
               />
             </div>
           )}
@@ -682,30 +732,31 @@ export function AgentPortal() {
       ),
     },
     {
-      key: 'pending',
+      key: 'queue',
       label: (
         <span className="inline-flex items-center gap-2 whitespace-nowrap">
-          <span>Pending Actions</span>
+          <span>{JOB_TAB_LABELS.queue}</span>
           <span
             className={`font-mono-num text-xs ${
-              openCount > 0 ? 'font-semibold text-indigo-600' : 'text-slate-400'
+              queuedJobs.length > 0 ? 'font-semibold text-indigo-600' : 'text-slate-400'
             }`}
           >
-            {openCount}
+            {queuedJobs.length}
           </span>
         </span>
       ),
       children: (
         <div className="space-y-4">
           <p className="text-sm text-slate-500 m-0">
-            Approved roles from the User portal arrive here in real time for human input review,
-            document refinement, and application execution.
+            Pick up <strong>QUEUED</strong> jobs to start applying (<code>PROCESSING</code>). Click{' '}
+            <strong>Apply &amp; Manage</strong> to mark <strong>Completed</strong> or raise an
+            issue (<code>ISSUE</code>).
           </p>
 
-          {pendingActionJobs.length === 0 ? (
+          {queuedJobs.length === 0 ? (
             <div className="bg-white border border-slate-200 rounded-xl py-16 px-6">
               <Empty
-                description="No pending actions yet. Approve a job in the User portal to queue it here."
+                description="No QUEUED or PROCESSING jobs right now."
                 image={Empty.PRESENTED_IMAGE_SIMPLE}
               />
             </div>
@@ -713,10 +764,10 @@ export function AgentPortal() {
             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden job-table">
               <Table<JobRecord>
                 rowKey="id"
-                columns={pendingColumns}
-                dataSource={pendingActionJobs}
+                columns={queueColumns}
+                dataSource={queuedJobs}
                 pagination={false}
-                scroll={{ x: 640 }}
+                scroll={{ x: 660 }}
               />
             </div>
           )}
@@ -727,59 +778,96 @@ export function AgentPortal() {
       key: 'issues',
       label: (
         <span className="inline-flex items-center gap-2 whitespace-nowrap">
-          <span>Issues</span>
+          <span>{JOB_TAB_LABELS.issues}</span>
           <span
             className={`font-mono-num text-xs ${
-              unresolvedIssuesCount > 0 ? 'font-semibold text-red-600' : 'text-slate-400'
+              issueJobs.length > 0 ? 'font-semibold text-orange-700' : 'text-slate-400'
             }`}
           >
-            {unresolvedIssuesCount}
+            {issueJobs.length}
           </span>
         </span>
       ),
       children: (
         <div className="space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-sm text-slate-500 m-0">
-              Raise blockers or questions tied to a job so the user can reply directly from web or
-              Android.
+              <span className="font-semibold text-emerald-700">Green = Raised by User</span> ·{' '}
+              <span className="font-semibold text-orange-700">Orange = Raised by Agent</span>.{' '}
+              WORKING first, then CHANGES_REQUESTED &amp; PENDING by latest user reply, then ISSUE.
+              {unreadAgentIssuesCount > 0 && (
+                <span className="font-medium text-red-600">
+                  {' '}
+                  · {unreadAgentIssuesCount} unread
+                </span>
+              )}
             </p>
-            <Button
-              type="primary"
-              danger
-              icon={<AlertCircle className="h-4 w-4" aria-hidden="true" />}
-              disabled={jobs.length === 0}
-              onClick={() => openCreateIssueView()}
-              className="h-10 px-4 whitespace-nowrap shrink-0 self-start sm:self-auto"
-            >
-              Report Issue
-            </Button>
           </div>
 
-          {sortedIssues.length === 0 ? (
+          {issueJobs.length === 0 ? (
             <div className="bg-white border border-slate-200 rounded-xl py-16 px-6">
               <Empty
-                description={
-                  jobs.length === 0
-                    ? 'Add a job first before reporting an issue.'
-                    : 'No issues reported yet. Click Report Issue if you hit a blocker while applying.'
-                }
+                description="No active issue conversations."
                 image={Empty.PRESENTED_IMAGE_SIMPLE}
               />
             </div>
           ) : (
             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden job-table">
-              <Table<IssueRecord>
+              <Table<JobRecord>
                 rowKey="id"
                 columns={issueColumns}
-                dataSource={sortedIssues}
+                dataSource={issueJobs}
                 pagination={false}
-                scroll={{ x: 600 }}
+                scroll={{ x: 720 }}
+                rowClassName={(record) =>
+                  record.issue?.issueType === 'user'
+                    ? 'bg-emerald-50/35'
+                    : 'bg-orange-50/35'
+                }
               />
             </div>
           )}
         </div>
       ),
+    },
+    {
+      key: 'completed',
+      label: (
+        <span className="inline-flex items-center gap-2 whitespace-nowrap">
+          <span>{JOB_TAB_LABELS.completed}</span>
+          <span
+            className={`font-mono-num text-xs ${
+              completedJobs.length > 0 ? 'font-semibold text-emerald-700' : 'text-slate-400'
+            }`}
+          >
+            {completedJobs.length}
+          </span>
+        </span>
+      ),
+      children:
+        completedJobs.length === 0 ? (
+          <div className="bg-white border border-slate-200 rounded-xl py-16 px-6">
+            <Empty
+              description="No completed applications yet."
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+            />
+          </div>
+        ) : (
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden job-table">
+            <Table<JobRecord>
+              rowKey="id"
+              columns={completedColumns}
+              dataSource={completedJobs}
+              pagination={false}
+              scroll={{ x: 640 }}
+            />
+          </div>
+        ),
+    },
+    {
+      key: 'user_details',
+      label: <span className="whitespace-nowrap">User Details</span>,
+      children: <UserDetailsView />,
     },
   ];
 
@@ -820,20 +908,20 @@ export function AgentPortal() {
                 className="inline-flex items-center gap-2 text-sm font-medium text-slate-600 hover:text-slate-900 transition-colors cursor-pointer whitespace-nowrap py-2"
               >
                 <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Back to Assigned Jobs</span>
+                <span>Back to Filtered</span>
               </button>
               <span className="text-xs text-slate-500 whitespace-nowrap">
-                {subView.mode === 'create' ? 'New Filtered Job' : 'Editing Assigned Job'}
+                {subView.mode === 'create' ? 'New FILTERED Job' : 'Editing FILTERED Job'}
               </span>
             </div>
 
             <div className="w-full max-w-[820px] mx-auto px-4 sm:px-6 lg:px-10 py-8 sm:py-10">
               <h1 className="font-display text-2xl font-semibold tracking-tight text-slate-900 mb-2 mt-0">
-                {subView.mode === 'create' ? 'Add New Job' : 'Edit Assigned Job'}
+                {subView.mode === 'create' ? 'Add New Job' : 'Edit Filtered Job'}
               </h1>
-              <p className="text-sm text-slate-500 mb-8 mt-0">
+              <p className="text-sm text-slate-500 mb-6 mt-0">
                 Fill in the job details, your AI edits, and tailored Overleaf document entries.
-                Saving writes directly to Cloud Firestore.
+                Saving writes directly to Cloud Firestore in <strong>FILTERED</strong> status.
               </p>
 
               <Form
@@ -905,7 +993,7 @@ export function AgentPortal() {
                     name="postedDate"
                     extra={
                       <span className="text-xs text-slate-400">
-                        Optional · shown as DD/MM/YY, stored as YYYY-MM-DD for filtering
+                        Optional · shown as DD/MM/YY, stored as YYYY-MM-DD
                       </span>
                     }
                     rules={[
@@ -957,8 +1045,7 @@ export function AgentPortal() {
                       Documents
                     </h2>
                     <p className="text-sm text-slate-500 mt-0.5 mb-0">
-                      Attach up to {LIMITS.maxDocumentsPerJob} tailored Overleaf documents with type,
-                      title, URL, and exact changes made (skills tailored, retired, or reordered).
+                      Attach up to {LIMITS.maxDocumentsPerJob} tailored Overleaf documents.
                     </p>
                   </div>
 
@@ -1040,7 +1127,7 @@ export function AgentPortal() {
                               <TextArea
                                 rows={3}
                                 maxLength={LIMITS.maxDocDescription}
-                                placeholder="Describe the exact changes made to this document (e.g. skills added, skills retired, sections reordered)..."
+                                placeholder="Describe the exact changes made to this document..."
                               />
                             </Form.Item>
                           </div>
@@ -1086,419 +1173,37 @@ export function AgentPortal() {
               </Form>
             </div>
           </div>
-        ) : subView.mode === 'process' && processingJob ? (
-          <div className="min-h-[calc(100vh-60px)] bg-white flex flex-col">
-            <div className="sticky top-[60px] z-20 bg-white/95 backdrop-blur border-b border-slate-200 px-4 sm:px-6 lg:px-10 h-14 flex items-center justify-between gap-4">
-              <button
-                type="button"
-                onClick={() => setSubView({ mode: 'list' })}
-                className="inline-flex items-center gap-2 text-sm font-medium text-slate-600 hover:text-slate-900 transition-colors cursor-pointer whitespace-nowrap py-2"
-              >
-                <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Back to Pending Actions</span>
-              </button>
-              <div className="flex items-center gap-3 shrink-0">
-                <Button
-                  danger
-                  size="small"
-                  icon={<AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />}
-                  onClick={() => openCreateIssueView(processingJob.id)}
-                  className="h-8 px-3 whitespace-nowrap"
-                >
-                  Report Issue
-                </Button>
-                <QueueStatusText status={processingJob.queueStatus} />
-              </div>
-            </div>
-
-            <div className="w-full max-w-[820px] mx-auto px-4 sm:px-6 lg:px-10 py-8 sm:py-10 space-y-8">
-              <section className="space-y-2 pb-6 border-b border-slate-200">
-                <span className="font-mono-num text-xs text-slate-500">
-                  #{formatSerial(processingJob.serialNumber)} · Approved{' '}
-                  {formatTimestamp(processingJob.approvedAt)}
-                </span>
-                <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 m-0 leading-tight">
-                  {processingJob.title}
-                </h1>
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-slate-500">
-                  <span>{processingJob.company}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{processingJob.location}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{processingJob.workMode}</span>
-                  {formatPostedLabel(processingJob.postedDate) && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono-num text-xs font-medium text-indigo-600">
-                        {formatPostedLabel(processingJob.postedDate)}
-                      </span>
-                    </>
-                  )}
-                </div>
-                {processingJob.applicationUrl && (
-                  <div className="pt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-                    <span className="text-slate-500 shrink-0">Application Link:</span>
-                    <a
-                      href={processingJob.applicationUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 text-indigo-600 hover:text-indigo-800 hover:underline font-medium break-all"
-                    >
-                      <span>{processingJob.applicationUrl}</span>
-                      <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    </a>
-                  </div>
-                )}
-              </section>
-
-              <section className="bg-indigo-50/45 border border-indigo-200/80 rounded-lg p-5 space-y-2">
-                <h2 className="font-display text-sm font-semibold text-indigo-950 m-0">
-                  Human Inputs to Incorporate
-                </h2>
-                <p className="text-[15px] text-slate-800 m-0 leading-relaxed whitespace-pre-line">
-                  {processingJob.humanInputs ||
-                    'No extra feedback entered by the user — proceed with the approved AI edits.'}
-                </p>
-              </section>
-
-              <section className="space-y-3 pt-2">
-                <h2 className="font-display text-base font-semibold text-slate-900 m-0">
-                  Execution Status
-                </h2>
-                <p className="text-sm text-slate-500 m-0">
-                  Changes sync immediately to the User&apos;s Queue tab.
-                </p>
-                <Radio.Group
-                  value={processingJob.queueStatus}
-                  onChange={(e) => void handleStatusChange(processingJob.id, e.target.value)}
-                  optionType="button"
-                  buttonStyle="solid"
-                  size="large"
-                  options={[
-                    { value: 'pending', label: 'Pending' },
-                    { value: 'working', label: 'Working' },
-                    { value: 'done', label: 'Done' },
-                  ]}
-                />
-              </section>
-
-              <section className="space-y-4 pt-6 border-t border-slate-200">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="font-display text-base font-semibold text-slate-900 m-0">
-                      Documents (Overleaf)
-                    </h2>
-                    <p className="text-sm text-slate-500 mt-0.5 mb-0">
-                      Update links or document descriptions after incorporating human feedback.
-                    </p>
-                  </div>
-                  <Button
-                    size="small"
-                    icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
-                    onClick={handleAddProcessDoc}
-                    disabled={processDocs.length >= LIMITS.maxDocumentsPerJob}
-                    className="h-9 px-3"
-                  >
-                    Add Document
-                  </Button>
-                </div>
-
-                {processDocs.length === 0 ? (
-                  <div className="border border-slate-200 rounded-lg p-5 text-sm text-slate-500 bg-[#F8FAFC]">
-                    No documents attached yet. Click &ldquo;Add Document&rdquo; to attach one.
-                  </div>
-                ) : (
-                  <div className="space-y-4">
-                    {processDocs.map((doc, index) => (
-                      <div
-                        key={doc.id || `pdoc-${index}`}
-                        className="border border-slate-200 rounded-xl p-5 bg-[#F8FAFC] space-y-3"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-slate-600">
-                            {DOCUMENT_CATEGORY_LABELS[doc.category]} · Document {index + 1}
-                          </span>
-                          <div className="flex items-center gap-1">
-                            {doc.overleafUrl && (
-                              <a
-                                href={doc.overleafUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center justify-center h-8 w-8 rounded-md text-slate-500 hover:text-indigo-700"
-                                aria-label="Open document link"
-                              >
-                                <ExternalLink className="h-4 w-4" aria-hidden="true" />
-                              </a>
-                            )}
-                            <Button
-                              type="text"
-                              size="small"
-                              danger
-                              aria-label="Remove document"
-                              icon={<Trash2 className="h-3.5 w-3.5" aria-hidden="true" />}
-                              onClick={() => handleRemoveProcessDoc(index)}
-                              className="h-8 w-8"
-                            />
-                          </div>
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                          <div>
-                            <label className="block text-xs font-medium text-slate-600 mb-1">
-                              Document Type
-                            </label>
-                            <Select
-                              value={doc.category}
-                              options={DOCUMENT_CATEGORY_OPTIONS}
-                              onChange={(val) =>
-                                handleUpdateProcessDoc(index, { category: val })
-                              }
-                              className="w-full"
-                            />
-                          </div>
-                          <div className="sm:col-span-2">
-                            <label className="block text-xs font-medium text-slate-600 mb-1">
-                              Template Title
-                            </label>
-                            <Input
-                              value={doc.title}
-                              maxLength={LIMITS.maxTitle}
-                              onChange={(e) =>
-                                handleUpdateProcessDoc(index, { title: e.target.value })
-                              }
-                              placeholder="Document title"
-                            />
-                          </div>
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-medium text-slate-600 mb-1">
-                            Overleaf URL
-                          </label>
-                          <Input
-                            value={doc.overleafUrl}
-                            maxLength={LIMITS.maxUrl}
-                            onChange={(e) =>
-                              handleUpdateProcessDoc(index, { overleafUrl: e.target.value })
-                            }
-                            placeholder="https://www.overleaf.com/project/..."
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-medium text-slate-600 mb-1">
-                            Description / Changes Made
-                          </label>
-                          <TextArea
-                            rows={2}
-                            maxLength={LIMITS.maxDocDescription}
-                            value={doc.description}
-                            onChange={(e) =>
-                              handleUpdateProcessDoc(index, { description: e.target.value })
-                            }
-                            placeholder="Note exact edits made, skills emphasized, or skills retired..."
-                          />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <Button
-                  type="primary"
-                  loading={savingDocs}
-                  onClick={() => void handleSaveProcessedDocs(processingJob.id)}
-                >
-                  Save Documents
-                </Button>
-              </section>
-
-              <section className="space-y-4 pt-6 border-t border-slate-200">
-                <div>
-                  <h3 className="font-display text-sm font-semibold text-slate-900 mb-2 mt-0">
-                    AI Edits Summary
-                  </h3>
-                  <div className="bg-[#F8FAFC] border border-slate-200 rounded-lg p-4 text-sm text-slate-700 whitespace-pre-line leading-relaxed">
-                    {processingJob.aiModifications}
-                  </div>
-                </div>
-                <div>
-                  <h3 className="font-display text-sm font-semibold text-slate-900 mb-2 mt-0">
-                    Job Description
-                  </h3>
-                  <div className="text-sm text-slate-600 whitespace-pre-line leading-relaxed">
-                    {processingJob.description}
-                  </div>
-                </div>
-              </section>
-
-              <section className="space-y-4 pt-6 border-t border-slate-200">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="font-display text-base font-semibold text-slate-900 m-0">
-                      Send Status Update to User
-                    </h2>
-                    <p className="text-sm text-slate-500 mt-0.5 mb-0">
-                      Posts to the User&apos;s Updates tab with server date and time.
-                    </p>
-                  </div>
-                  <UpdateStatusText status={processingJob.update.status} />
-                </div>
-
-                <Form
-                  form={updateForm}
-                  layout="vertical"
-                  onFinish={(vals) => void handlePushUpdate(processingJob.id, vals)}
-                  requiredMark={false}
-                >
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <Form.Item label="Update Status" name="status" rules={[{ required: true }]}>
-                      <Select
-                        options={[
-                          { value: 'update', label: 'New Update' },
-                          { value: 'interview', label: 'Interview' },
-                          { value: 'rejected', label: 'Rejected' },
-                        ]}
-                      />
-                    </Form.Item>
-                    <Form.Item
-                      label="Headline"
-                      name="headline"
-                      rules={[
-                        { required: true, message: 'Enter a short headline' },
-                        { max: LIMITS.maxUpdateHeadline },
-                      ]}
-                      className="sm:col-span-2"
-                    >
-                      <Input
-                        maxLength={LIMITS.maxUpdateHeadline}
-                        placeholder="e.g. Interview invitation received"
-                      />
-                    </Form.Item>
-                  </div>
-                  <Form.Item
-                    label="Email Summary"
-                    name="summary"
-                    rules={[
-                      { required: true, message: 'Enter the parsed message summary' },
-                      { max: LIMITS.maxUpdateSummary },
-                    ]}
-                  >
-                    <TextArea
-                      rows={3}
-                      maxLength={LIMITS.maxUpdateSummary}
-                      placeholder="Summarize the email received from the company..."
-                    />
-                  </Form.Item>
-                  <Button
-                    type="primary"
-                    htmlType="submit"
-                    loading={sendingUpdate}
-                    icon={<Send className="h-4 w-4" aria-hidden="true" />}
-                    className="h-10 px-5"
-                  >
-                    Push Update to User
-                  </Button>
-                </Form>
-              </section>
-            </div>
-          </div>
-        ) : subView.mode === 'create-issue' ? (
-          <div className="min-h-[calc(100vh-60px)] bg-white flex flex-col">
-            <div className="sticky top-[60px] z-20 bg-white/95 backdrop-blur border-b border-slate-200 px-4 sm:px-6 lg:px-10 h-14 flex items-center justify-between gap-4">
-              <button
-                type="button"
-                onClick={() => setSubView({ mode: 'list' })}
-                className="inline-flex items-center gap-2 text-sm font-medium text-slate-600 hover:text-slate-900 transition-colors cursor-pointer whitespace-nowrap py-2"
-              >
-                <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Back to Issues</span>
-              </button>
-              <span className="text-xs font-medium text-red-600 whitespace-nowrap">New Issue</span>
-            </div>
-
-            <div className="w-full max-w-[760px] mx-auto px-4 sm:px-6 lg:px-10 py-8 sm:py-10">
-              <h1 className="font-display text-2xl font-semibold tracking-tight text-slate-900 mb-2 mt-0">
-                Report Issue to User
-              </h1>
-              <p className="text-sm text-slate-500 mb-8 mt-0">
-                Select the related job and explain the blocker or question. It will appear live in
-                the User&apos;s Issues tab on web and Android.
-              </p>
-
-              <Form
-                form={issueForm}
-                layout="vertical"
-                onFinish={(vals) => void handleSubmitIssue(vals)}
-                requiredMark={false}
-              >
-                <Form.Item
-                  label={<span className="text-sm font-semibold text-slate-800">Related Job</span>}
-                  name="jobId"
-                  rules={[{ required: true, message: 'Select the related job' }]}
-                >
-                  <Select
-                    size="large"
-                    showSearch
-                    optionFilterProp="label"
-                    placeholder="Select job by #ID or title"
-                    options={issueJobOptions}
-                  />
-                </Form.Item>
-
-                <Form.Item
-                  label={
-                    <span className="text-sm font-semibold text-slate-800">Issue Details</span>
-                  }
-                  name="message"
-                  rules={[
-                    { required: true, message: 'Describe the issue for the user' },
-                    { max: LIMITS.maxIssueMessage },
-                  ]}
-                >
-                  <TextArea
-                    rows={6}
-                    maxLength={LIMITS.maxIssueMessage}
-                    placeholder="Describe the problem you encountered while applying (e.g. required question, missing document, salary expectation, account login prompt)..."
-                  />
-                </Form.Item>
-
-                <div className="pt-6 mt-4 border-t border-slate-200 flex items-center justify-end gap-3">
-                  <Button size="large" onClick={() => setSubView({ mode: 'list' })}>
-                    Cancel
-                  </Button>
-                  <Button
-                    type="primary"
-                    danger
-                    htmlType="submit"
-                    size="large"
-                    loading={submittingIssue}
-                    icon={<Send className="h-4 w-4" aria-hidden="true" />}
-                    className="px-7"
-                  >
-                    Submit to User
-                  </Button>
-                </div>
-              </Form>
-            </div>
-          </div>
-        ) : subView.mode === 'issue' && selectedIssue ? (
-          <IssueDetailView
-            issue={selectedIssue}
-            mode="agent"
-            hasRelatedJob={jobs.some((j) => j.id === selectedIssue.jobId)}
+        ) : subView.mode === 'detail' && detailJob ? (
+          <JobDetailView
+            job={detailJob}
+            actor="agent"
             onBack={() => setSubView({ mode: 'list' })}
-            onOpenRelatedJob={() => {
-              const related = jobs.find((j) => j.id === selectedIssue.jobId);
-              if (!related) return;
-              if (related.stage === 'queued') {
-                openProcessView(related);
-              } else {
-                openEditView(related);
+            onEditJob={(j) => openEditView(j)}
+            onPickUpQueuedJob={pickUpQueuedJob}
+            onCompleteJob={async (id) => {
+              const ok = await completeJob(id);
+              if (ok) {
+                setSubView({ mode: 'list' });
+                setActiveTab('completed');
               }
+              return ok;
             }}
-            onSetStatus={setIssueStatus}
-            onDelete={deleteIssue}
+            onRaiseAgentIssue={async (id, comment) => {
+              const ok = await raiseAgentIssue(id, comment);
+              if (ok) setActiveTab('issues');
+              return ok;
+            }}
+            onPickUpIssue={pickUpIssue}
+            onReplyAgentChanges={replyAgentIssueChanges}
+            onAskAgentQuestion={askAgentIssueQuestion}
+            onResolveIssue={async (id, actor) => {
+              const ok = await resolveJobIssue(id, actor);
+              if (ok) setActiveTab('queue');
+              return ok;
+            }}
+            onSaveDocuments={updateJobDocuments}
+            onPushUpdate={pushJobUpdate}
+            onMarkIssueSeen={markJobIssueSeen}
           />
         ) : (
           <div className="max-w-[1040px] mx-auto px-4 sm:px-6 py-7 sm:py-8">
@@ -1508,7 +1213,7 @@ export function AgentPortal() {
               </h1>
               <p className="text-xs text-slate-500 mt-1 mb-0">
                 Linked to {user?.displayName || user?.email || 'your Google account'} · Synced live
-                with User web &amp; Android
+                with User portal
               </p>
             </div>
 
