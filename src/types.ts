@@ -1,6 +1,6 @@
 export type UserRole = 'user' | 'agent' | null;
 
-export type UserPage = 'jobs' | 'updates' | 'documents' | 'preferences';
+export type UserPage = 'dashboard' | 'jobs' | 'updates' | 'documents' | 'preferences';
 
 export type WorkflowTab = 'filtered' | 'queue' | 'issues' | 'completed';
 

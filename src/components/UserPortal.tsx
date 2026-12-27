@@ -20,9 +20,12 @@ import {
   ChevronRight,
   Database,
   FileText,
+  LayoutDashboard,
   LogOut,
   Menu,
+  Trash2,
   UserCog,
+  XCircle,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import type { JobRecord, JobStatus, UserJobsTab, UserPage } from '../types';
@@ -35,6 +38,7 @@ import {
   JobStatusText,
   UpdateStatusText,
 } from './StatusIndicator';
+import { DashboardView } from './DashboardView';
 import { JobDetailView } from './JobDetailView';
 import { MyDocumentsView } from './MyDocumentsView';
 import { PreferencesView } from './PreferencesView';
@@ -63,6 +67,8 @@ export function UserPortal() {
     simulateRandomUpdate,
     markUpdateRead,
     markAllUpdatesRead,
+    markJobUpdateRejected,
+    deleteJobUpdate,
     loadSampleData,
   } = useAppStore();
   const { notification, message } = App.useApp();
@@ -290,16 +296,19 @@ export function UserPortal() {
   );
 
   const updateRows = useMemo(() => {
+    const rank: Record<string, number> = {
+      interview: 0,
+      update: 1,
+      rejected: 2,
+      waiting: 3,
+    };
     return [...jobs].sort((a, b) => {
-      const aHasUpdate = a.update.status !== 'waiting' && Boolean(a.update.updatedAt);
-      const bHasUpdate = b.update.status !== 'waiting' && Boolean(b.update.updatedAt);
-      if (aHasUpdate && !bHasUpdate) return -1;
-      if (!aHasUpdate && bHasUpdate) return 1;
-      if (aHasUpdate && bHasUpdate) {
-        return (
-          new Date(b.update.updatedAt!).getTime() - new Date(a.update.updatedAt!).getTime()
-        );
-      }
+      const ra = rank[a.update.status] ?? 9;
+      const rb = rank[b.update.status] ?? 9;
+      if (ra !== rb) return ra - rb;
+      const ta = a.update.updatedAt ? new Date(a.update.updatedAt).getTime() : 0;
+      const tb = b.update.updatedAt ? new Date(b.update.updatedAt).getTime() : 0;
+      if (ta !== tb) return tb - ta;
       return a.serialNumber - b.serialNumber;
     });
   }, [jobs]);
@@ -868,6 +877,23 @@ export function UserPortal() {
           <button
             type="button"
             onClick={() => {
+              setActivePage('dashboard');
+              setSelectedJobId(null);
+              setDrawerOpen(false);
+            }}
+            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+              activePage === 'dashboard'
+                ? 'bg-indigo-50 text-indigo-700'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <LayoutDashboard className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>Dashboard</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
               setActivePage('jobs');
               setSelectedJobId(null);
               setDrawerOpen(false);
@@ -1007,6 +1033,22 @@ export function UserPortal() {
           <div className="py-24 flex items-center justify-center">
             <Spin size="large" description="Syncing with Cloud Firestore..." />
           </div>
+        ) : activePage === 'dashboard' && !selectedJob ? (
+          <DashboardView
+            jobs={jobs}
+            onNavigateJobs={(tab) => {
+              setSelectedJobId(null);
+              setActiveTab(tab);
+              setActivePage('jobs');
+            }}
+            onNavigateUpdates={() => {
+              setSelectedJobId(null);
+              setActivePage('updates');
+            }}
+            onOpenJob={(jobId) => {
+              setSelectedJobId(jobId);
+            }}
+          />
         ) : activePage === 'documents' ? (
           <MyDocumentsView />
         ) : activePage === 'preferences' ? (
@@ -1051,7 +1093,8 @@ export function UserPortal() {
                   Employer Updates
                 </h1>
                 <p className="text-sm text-slate-500 mt-1 mb-0">
-                  Newest email updates appear at the top with date and time.
+                  Interviews stay pinned at the top in green. Rejected roles are marked in red with
+                  a crossed-line animation.
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -1078,7 +1121,7 @@ export function UserPortal() {
               </div>
             </div>
 
-            <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-200">
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-200">
               {updateRows.length === 0 ? (
                 <div className="py-16 px-6">
                   <Empty description="No tracked jobs yet." image={Empty.PRESENTED_IMAGE_SIMPLE} />
@@ -1087,71 +1130,199 @@ export function UserPortal() {
                 updateRows.map((job) => {
                   const isExpanded = expandedUpdateId === job.id;
                   const hasUpdate = job.update.status !== 'waiting';
+                  const isInterview = job.update.status === 'interview';
+                  const isRejected = job.update.status === 'rejected';
+                  const rowBgClass = isInterview
+                    ? 'bg-emerald-50/75 border-l-4 border-l-emerald-600'
+                    : isRejected
+                      ? 'bg-red-50/60 border-l-4 border-l-red-500'
+                      : hasUpdate && !job.update.read
+                        ? 'bg-indigo-50/35 border-l-4 border-l-indigo-500'
+                        : 'bg-white border-l-4 border-l-transparent';
+
                   return (
                     <div
-                      key={job.id}
-                      className={`transition-colors ${hasUpdate && !job.update.read ? 'bg-indigo-50/35' : 'bg-white'}`}
+                      key={`${job.id}-${job.update.status}`}
+                      className={`transition-colors ${rowBgClass}`}
                     >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setExpandedUpdateId(isExpanded ? null : job.id);
-                          if (!job.update.read) void markUpdateRead(job.id);
-                        }}
-                        className="w-full text-left px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/80 transition-colors cursor-pointer"
-                      >
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex items-center gap-2.5">
-                            <span className="font-mono-num text-xs text-slate-400 shrink-0">
-                              {formatSerial(job.serialNumber)}
-                            </span>
-                            <span
-                              className={`text-[15px] leading-snug ${
-                                hasUpdate && !job.update.read
-                                  ? 'font-semibold text-slate-900'
-                                  : 'font-medium text-slate-900'
+                      <div className="px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExpandedUpdateId(isExpanded ? null : job.id);
+                            if (!job.update.read) void markUpdateRead(job.id);
+                          }}
+                          className="flex-1 min-w-0 text-left flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex items-center gap-2.5">
+                              <span
+                                className={`font-mono-num text-xs shrink-0 ${
+                                  isInterview
+                                    ? 'text-emerald-700 font-semibold'
+                                    : isRejected
+                                      ? 'text-red-500'
+                                      : 'text-slate-400'
+                                }`}
+                              >
+                                {formatSerial(job.serialNumber)}
+                              </span>
+                              <span
+                                className={`text-[15px] leading-snug ${
+                                  isRejected
+                                    ? 'font-medium text-red-700 rejected-strike'
+                                    : isInterview
+                                      ? 'font-semibold text-emerald-900'
+                                      : hasUpdate && !job.update.read
+                                        ? 'font-semibold text-slate-900'
+                                        : 'font-medium text-slate-900'
+                                }`}
+                              >
+                                {job.title}
+                              </span>
+                            </div>
+                            <div
+                              className={`text-xs pl-7 flex flex-wrap items-center gap-x-2 ${
+                                isInterview
+                                  ? 'text-emerald-800/85'
+                                  : isRejected
+                                    ? 'text-red-600/85'
+                                    : 'text-slate-500'
                               }`}
                             >
-                              {job.title}
-                            </span>
-                          </div>
-                          <div className="text-xs text-slate-500 pl-7 flex flex-wrap items-center gap-x-2">
-                            <span>{job.company}</span>
-                            <span aria-hidden="true">·</span>
-                            <span>{job.update.headline}</span>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-5 shrink-0 pl-7 sm:pl-0">
-                          <div className="sm:text-right">
-                            <UpdateStatusText status={job.update.status} />
-                            <div className="font-mono-num text-xs text-slate-500 mt-0.5 whitespace-nowrap">
-                              {job.update.updatedAt
-                                ? formatTimestamp(job.update.updatedAt)
-                                : 'Waiting'}
+                              <span>{job.company}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className={isRejected ? 'rejected-strike' : undefined}>
+                                {job.update.headline}
+                              </span>
                             </div>
                           </div>
-                          <ChevronRight
-                            className={`h-4 w-4 text-slate-400 transition-transform duration-150 shrink-0 ${
-                              isExpanded ? 'rotate-90' : ''
-                            }`}
-                            aria-hidden="true"
-                          />
+
+                          <div className="flex items-center gap-4 shrink-0 pl-7 sm:pl-0">
+                            <div className="sm:text-right">
+                              <UpdateStatusText status={job.update.status} />
+                              <div className="font-mono-num text-xs text-slate-500 mt-0.5 whitespace-nowrap">
+                                {job.update.updatedAt
+                                  ? formatTimestamp(job.update.updatedAt)
+                                  : 'Waiting'}
+                              </div>
+                            </div>
+                            <ChevronRight
+                              className={`h-4 w-4 text-slate-400 transition-transform duration-150 shrink-0 ${
+                                isExpanded ? 'rotate-90' : ''
+                              }`}
+                              aria-hidden="true"
+                            />
+                          </div>
+                        </button>
+
+                        {/* Quick Update Actions */}
+                        <div className="flex items-center gap-2 shrink-0 pl-7 sm:pl-0">
+                          {!isRejected && (
+                            <Button
+                              size="small"
+                              danger
+                              icon={<XCircle className="h-3.5 w-3.5" aria-hidden="true" />}
+                              onClick={async () => {
+                                const ok = await markJobUpdateRejected(job.id);
+                                if (ok) message.info('Update marked as Rejected');
+                              }}
+                              className="h-8 px-2.5 whitespace-nowrap"
+                              title="Manually mark this application status as rejected"
+                            >
+                              Reject
+                            </Button>
+                          )}
+                          {hasUpdate && (
+                            <Popconfirm
+                              title="Delete this employer update?"
+                              description="Clears the status update and resets it to Waiting. The job itself stays safe."
+                              okText="Delete"
+                              okButtonProps={{ danger: true }}
+                              onConfirm={async () => {
+                                const ok = await deleteJobUpdate(job.id);
+                                if (ok) {
+                                  if (expandedUpdateId === job.id) setExpandedUpdateId(null);
+                                  message.success('Employer update deleted');
+                                }
+                              }}
+                            >
+                              <Button
+                                size="small"
+                                type="text"
+                                icon={<Trash2 className="h-3.5 w-3.5" aria-hidden="true" />}
+                                className="h-8 w-8 text-slate-500 hover:!text-red-600"
+                                aria-label="Delete employer update"
+                                title="Delete update"
+                              />
+                            </Popconfirm>
+                          )}
                         </div>
-                      </button>
+                      </div>
 
                       {isExpanded && (
-                        <div className="px-4 sm:px-6 pb-5 pt-1 pl-11 sm:pl-13 border-t border-slate-100 bg-slate-50/50 space-y-3">
-                          <p className="text-sm text-slate-700 m-0 leading-relaxed">
-                            {job.update.summary}
-                          </p>
-                          <Button
-                            size="small"
-                            onClick={() => setSelectedJobId(job.id)}
-                            className="h-8 px-3"
+                        <div
+                          className={`px-4 sm:px-6 pb-5 pt-3 pl-11 sm:pl-13 border-t space-y-3 ${
+                            isInterview
+                              ? 'border-emerald-200/70 bg-emerald-50/50'
+                              : isRejected
+                                ? 'border-red-200/70 bg-red-50/40'
+                                : 'border-slate-100 bg-slate-50/50'
+                          }`}
+                        >
+                          <p
+                            className={`text-sm m-0 leading-relaxed ${
+                              isRejected ? 'text-red-700/90' : 'text-slate-700'
+                            }`}
                           >
-                            Open Job Details
-                          </Button>
+                            {job.update.summary || 'No email summary recorded yet.'}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Button
+                              size="small"
+                              onClick={() => setSelectedJobId(job.id)}
+                              className="h-8 px-3"
+                            >
+                              Open Job Details
+                            </Button>
+                            {!isRejected && (
+                              <Button
+                                size="small"
+                                danger
+                                icon={<XCircle className="h-3.5 w-3.5" aria-hidden="true" />}
+                                onClick={async () => {
+                                  const ok = await markJobUpdateRejected(job.id);
+                                  if (ok) message.info('Update marked as Rejected');
+                                }}
+                                className="h-8 px-3"
+                              >
+                                Mark as Rejected
+                              </Button>
+                            )}
+                            {hasUpdate && (
+                              <Popconfirm
+                                title="Delete this employer update?"
+                                description="Clears the status update and resets it to Waiting. The job itself stays safe."
+                                okText="Delete"
+                                okButtonProps={{ danger: true }}
+                                onConfirm={async () => {
+                                  const ok = await deleteJobUpdate(job.id);
+                                  if (ok) {
+                                    setExpandedUpdateId(null);
+                                    message.success('Employer update deleted');
+                                  }
+                                }}
+                              >
+                                <Button
+                                  size="small"
+                                  icon={<Trash2 className="h-3.5 w-3.5" aria-hidden="true" />}
+                                  className="h-8 px-3 text-slate-600 hover:!text-red-600 hover:!border-red-300"
+                                >
+                                  Delete Update
+                                </Button>
+                              </Popconfirm>
+                            )}
+                          </div>
                         </div>
                       )}
                     </div>

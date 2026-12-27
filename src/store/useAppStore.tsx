@@ -439,6 +439,8 @@ export interface AppStoreContextValue {
   simulateRandomUpdate: () => Promise<JobRecord | null>;
   markUpdateRead: (id: string) => Promise<void>;
   markAllUpdatesRead: () => Promise<void>;
+  markJobUpdateRejected: (id: string) => Promise<boolean>;
+  deleteJobUpdate: (id: string) => Promise<boolean>;
   addMasterDoc: (doc: Omit<MasterDocument, 'id' | 'updatedAt'>) => Promise<boolean>;
   updateMasterDoc: (id: string, doc: Omit<MasterDocument, 'id' | 'updatedAt'>) => Promise<boolean>;
   deleteMasterDoc: (id: string) => Promise<boolean>;
@@ -1752,6 +1754,64 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     }
   }, [uid, surfaceWriteError]);
 
+  const markJobUpdateRejected = useCallback(
+    async (id: string): Promise<boolean> => {
+      if (!uid) return false;
+      const existing = jobsRef.current.find((j) => j.id === id);
+      if (!existing) return false;
+      const path = `users/${uid}/jobs/${id}`;
+      const headline =
+        existing.update.status !== 'waiting' && existing.update.headline.trim()
+          ? existing.update.headline
+          : 'Application marked as rejected';
+      const summary =
+        existing.update.status !== 'waiting' && existing.update.summary.trim()
+          ? existing.update.summary
+          : 'Manually updated to rejected from Employer Updates.';
+      try {
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
+          update: {
+            status: 'rejected',
+            headline: truncate(headline, LIMITS.maxUpdateHeadline),
+            summary: truncate(summary, LIMITS.maxUpdateSummary),
+            updatedAt: Timestamp.now(),
+            read: true,
+          },
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.UPDATE, path);
+      }
+    },
+    [uid, surfaceWriteError],
+  );
+
+  const deleteJobUpdate = useCallback(
+    async (id: string): Promise<boolean> => {
+      if (!uid) return false;
+      const existing = jobsRef.current.find((j) => j.id === id);
+      if (!existing) return false;
+      const path = `users/${uid}/jobs/${id}`;
+      try {
+        await updateDoc(doc(db, 'users', uid, 'jobs', id), {
+          update: {
+            status: 'waiting',
+            headline: 'Waiting for application update',
+            summary: '',
+            updatedAt: null,
+            read: true,
+          },
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch (error) {
+        return surfaceWriteError(error, OperationType.UPDATE, path);
+      }
+    },
+    [uid, surfaceWriteError],
+  );
+
   const addMasterDoc = useCallback(
     async (input: Omit<MasterDocument, 'id' | 'updatedAt'>): Promise<boolean> => {
       if (!uid) return false;
@@ -2304,6 +2364,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       simulateRandomUpdate,
       markUpdateRead,
       markAllUpdatesRead,
+      markJobUpdateRejected,
+      deleteJobUpdate,
       addMasterDoc,
       updateMasterDoc,
       deleteMasterDoc,
@@ -2359,6 +2421,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       simulateRandomUpdate,
       markUpdateRead,
       markAllUpdatesRead,
+      markJobUpdateRejected,
+      deleteJobUpdate,
       addMasterDoc,
       updateMasterDoc,
       deleteMasterDoc,
